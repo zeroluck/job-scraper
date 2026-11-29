@@ -57,6 +57,9 @@ jobs:
           import hashlib, json, os
           from pathlib import Path
           targets = json.loads(os.environ['INCIDENT_TARGETS_JSON'])
+          digest = hashlib.sha256(json.dumps(targets, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+          if digest != '3b01ac0a5ed15d048e860cc1b8ef62dbad05da23f2ca9628ba7618d8b60bdd7f':
+              raise RuntimeError('incident manifest digest mismatch')
           if len(targets) != 13 or len({t['scope_key'] for t in targets}) != 13:
               raise RuntimeError('exact 13-scope incident manifest required')
           os.umask(0o077)

@@ -48,6 +48,7 @@ def test_incident_workflow_uses_private_manifest_and_336h():
     assert 'runner.temp' in env['LINKEDIN_HISTORY_TARGETS']
     steps=workflow['jobs']['scrape']['steps']
     assert any(s.get('env',{}).get('INCIDENT_TARGETS_JSON')=='${{ secrets.LINKEDIN_INCIDENT_TARGETS_JSON }}' for s in steps)
+    assert any('manifest digest mismatch' in s.get('run','') for s in steps)
     assert workflow['concurrency']=={'group':'linkedin-freehire-pipeline','cancel-in-progress':False}
     assert list(workflow['jobs'])==['scrape']
 
