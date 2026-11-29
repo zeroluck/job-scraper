@@ -87,6 +87,9 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           SCRAPE_ARCHETYPE: ${{ inputs.archetype || '' }}
           LINKEDIN_DISCOVERY_MODE: adaptive_queue
+          # Resume only the hash-bound authorized manifest; new discovery stays capped normally.
+          LINKEDIN_AUTHORIZED_RESUME_TARGETS_JSON: ${{ secrets.LINKEDIN_INCIDENT_TARGETS_JSON }}
+          LINKEDIN_RECOVERY_RESUME_CYCLE_JSON: ${{ secrets.LINKEDIN_RECOVERY_RESUME_CYCLE_JSON }}
         run: python scraper.py
 
   freehire_compat:

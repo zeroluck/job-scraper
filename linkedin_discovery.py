@@ -774,6 +774,10 @@ def run_discovery(
         scope_keys=requested_scope_keys if partial else None,
     )
     require_detail_only_cycle(resumable, options, partial=partial)
+    if (resumable and not partial and not os.getenv("LINKEDIN_DETAIL_ONLY_CYCLE_ID")
+            and not os.getenv("LINKEDIN_HISTORY_RECOVERY")):
+        import recovery_resume
+        options["recovery_cap"] = recovery_resume.resume_cap(resumable, options["recovery_cap"])
     detail_deadline = run_started + options["search_runtime"] + options["detail_runtime"]
     if os.getenv("LINKEDIN_DETAIL_ONLY_CYCLE_ID"):
         for name, allowed, default in (
