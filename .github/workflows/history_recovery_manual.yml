@@ -39,7 +39,7 @@ jobs:
       LINKEDIN_HISTORY_RECOVERY: ${{ inputs.mode }}
       LINKEDIN_HISTORY_CYCLE_ID: ${{ inputs.cycle_id }}
       LINKEDIN_HISTORY_SEQUENCE: ${{ inputs.discovery_sequence }}
-      LINKEDIN_HISTORY_TARGETS: ${{ runner.temp }}/incident-targets.json
+      LINKEDIN_HISTORY_TARGETS: incident-targets.json
       LINKEDIN_HISTORY_CAP_HOURS: "336"
       LINKEDIN_RECOVERY_LOOKBACK_HOURS: "336"
     steps:

@@ -45,7 +45,7 @@ def test_incident_workflow_uses_private_manifest_and_336h():
     env=workflow['jobs']['scrape']['env']
     assert env['LINKEDIN_HISTORY_CAP_HOURS']=='336'
     assert env['LINKEDIN_RECOVERY_LOOKBACK_HOURS']=='336'
-    assert 'runner.temp' in env['LINKEDIN_HISTORY_TARGETS']
+    assert env['LINKEDIN_HISTORY_TARGETS']=='incident-targets.json'
     steps=workflow['jobs']['scrape']['steps']
     assert any(s.get('env',{}).get('INCIDENT_TARGETS_JSON')=='${{ secrets.LINKEDIN_INCIDENT_TARGETS_JSON }}' for s in steps)
     assert any('manifest digest mismatch' in s.get('run','') for s in steps)
