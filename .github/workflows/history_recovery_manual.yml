@@ -39,8 +39,9 @@ jobs:
       LINKEDIN_HISTORY_RECOVERY: ${{ inputs.mode }}
       LINKEDIN_HISTORY_CYCLE_ID: ${{ inputs.cycle_id }}
       LINKEDIN_HISTORY_SEQUENCE: ${{ inputs.discovery_sequence }}
-      LINKEDIN_HISTORY_TARGETS: recovery_parameters.json
-      LINKEDIN_RECOVERY_LOOKBACK_HOURS: "2160"
+      LINKEDIN_HISTORY_TARGETS: ${{ runner.temp }}/incident-targets.json
+      LINKEDIN_HISTORY_CAP_HOURS: "336"
+      LINKEDIN_RECOVERY_LOOKBACK_HOURS: "336"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -48,6 +49,21 @@ jobs:
           python-version: "3.11"
       - run: pip install -r requirements.txt
       - uses: ./.github/actions/configure-data-api
+      - name: Private incident manifest; no public evidence artifacts
+        env:
+          INCIDENT_TARGETS_JSON: ${{ secrets.LINKEDIN_INCIDENT_TARGETS_JSON }}
+        run: |
+          python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          targets = json.loads(os.environ['INCIDENT_TARGETS_JSON'])
+          if len(targets) != 13 or len({t['scope_key'] for t in targets}) != 13:
+              raise RuntimeError('exact 13-scope incident manifest required')
+          os.umask(0o077)
+          with Path(os.environ['LINKEDIN_HISTORY_TARGETS']).open('x') as stream:
+              json.dump(targets, stream)
+          print('Private 13-scope incident manifest staged; semantic_sha256=' + hashlib.sha256(json.dumps(targets, sort_keys=True, separators=(',', ':')).encode()).hexdigest())
+          PY
       - name: Full actual configuration export; no database configuration writes
         run: python history_recovery.py --output "$RUNNER_TEMP/history-configuration.json"
       - name: Original guarded scraper; no classification or publication workflow

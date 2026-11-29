@@ -334,7 +334,8 @@ def test_candidate_workflow_is_manual_scraper_only_and_globally_serialized():
     assert 'python scraper.py' in text
     assert 'python history_recovery.py --output' in text
     assert 'LINKEDIN_HISTORY_RECOVERY' in text
-    assert '2160' in text
+    assert workflow['jobs']['scrape']['env']['LINKEDIN_HISTORY_CAP_HOURS'] == '336'
+    assert workflow['jobs']['scrape']['env']['LINKEDIN_RECOVERY_LOOKBACK_HOURS'] == '336'
     assert 'LLM_API_KEY' not in text
     assert len(workflow['jobs']) == 1
 

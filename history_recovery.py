@@ -19,11 +19,12 @@ def require_selection(cycle, options, *, partial, scope_keys):
                 or not cycle or cycle.get('cycle_id') != int(identity[0])
                 or cycle.get('discovery_sequence') != int(identity[1])):
             raise RuntimeError('exact broad recovery resume identity required')
+    cap = reviewed_cap_hours()
     if (partial or os.getenv('SCRAPE_CONFIG_SOURCE') != 'file'
-            or os.getenv('LINKEDIN_RECOVERY_LOOKBACK_HOURS') != '2160'
+            or os.getenv('LINKEDIN_RECOVERY_LOOKBACK_HOURS') != str(cap)
             or os.getenv('LINKEDIN_DETAIL_ONLY_CYCLE_ID') is not None
-            or options.get('recovery_cap') != 2160):
-        raise RuntimeError('full file-configured 2160-hour recovery required')
+            or options.get('recovery_cap') != cap):
+        raise RuntimeError(f'full file-configured {cap}-hour recovery required')
     for name, maximum in [('attempts', 800), ('detail_attempts', 800), ('detail', 300), ('search_runtime', 1620), ('detail_runtime', 300)]:
         value = options.get(name)
         if type(value) is not int or not 0 <= value <= maximum:
@@ -101,9 +102,16 @@ def require_manifest(cycle):
                 raise RuntimeError('persisted recovery window does not contain original gap')
 
 
+def reviewed_cap_hours():
+    value = os.getenv('LINKEDIN_HISTORY_CAP_HOURS', '2160')
+    if value not in {'336', '2160'}:
+        raise RuntimeError('historical recovery cap is not a reviewed horizon')
+    return int(value)
+
+
 def with_recovery_cap(document):
     result = copy.deepcopy(document)
-    result['settings']['options']['outage_recovery_cap_hours'] = 2160
+    result['settings']['options']['outage_recovery_cap_hours'] = reviewed_cap_hours()
     return result
 
 
@@ -124,4 +132,4 @@ if __name__ == '__main__':
     with args.output.open('x', encoding='utf-8') as stream:
         json.dump(with_recovery_cap(original), stream, indent=2)
         stream.write('\n')
-    print('Exported full configuration; only local outage_recovery_cap_hours=2160 changed')
+    print(f'Exported full configuration; only local outage_recovery_cap_hours={reviewed_cap_hours()} changed')
