@@ -22,6 +22,20 @@ on:
         required: false
         default: false
         type: boolean
+      resume_cycle_id:
+        description: "Optional exact existing cycle ID; required for a bounded continuation"
+        required: false
+        type: string
+      resume_sequence:
+        description: "Exact discovery sequence for the same existing cycle"
+        required: false
+        type: string
+      source_attempt_limit:
+        description: "Combined physical search/detail requests for an exact-cycle continuation"
+        required: false
+        default: '800'
+        type: choice
+        options: ['50', '800']
 
 concurrency:
   group: linkedin-freehire-pipeline
@@ -87,6 +101,9 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           SCRAPE_ARCHETYPE: ${{ inputs.archetype || '' }}
           LINKEDIN_DISCOVERY_MODE: adaptive_queue
+          LINKEDIN_RESUME_CYCLE_ID: ${{ inputs.resume_cycle_id || '' }}
+          LINKEDIN_RESUME_SEQUENCE: ${{ inputs.resume_sequence || '' }}
+          LINKEDIN_SOURCE_HTTP_LIMIT: ${{ ((inputs.resume_cycle_id != '' && inputs.resume_cycle_id != null) || inputs.source_attempt_limit == '50') && inputs.source_attempt_limit || '' }}
           # Resume only the hash-bound authorized manifest; new discovery stays capped normally.
           LINKEDIN_AUTHORIZED_RESUME_TARGETS_JSON: ${{ secrets.LINKEDIN_INCIDENT_TARGETS_JSON }}
           LINKEDIN_RECOVERY_RESUME_CYCLE_JSON: ${{ secrets.LINKEDIN_RECOVERY_RESUME_CYCLE_JSON }}

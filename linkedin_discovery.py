@@ -774,6 +774,7 @@ def run_discovery(
         scope_keys=requested_scope_keys if partial else None,
     )
     require_detail_only_cycle(resumable, options, partial=partial)
+    invocation_source_limit = require_bounded_resume(resumable, options, partial=partial)
     if (resumable and not partial and not os.getenv("LINKEDIN_DETAIL_ONLY_CYCLE_ID")
             and not os.getenv("LINKEDIN_HISTORY_RECOVERY")):
         import recovery_resume
@@ -1015,7 +1016,8 @@ def run_discovery(
         user_agent=user_agent,
         detail_fetch=detail_fetch,
         save_details=save_details,
-        physical_limit=options["detail_attempts"],
+        physical_limit=(min(options["detail_attempts"], max(0, invocation_source_limit - physical_attempts[0]))
+                        if invocation_source_limit is not None else options["detail_attempts"]),
         deadline=(
             run_started + options["search_runtime"] + options["detail_runtime"]
         ),
@@ -1032,3 +1034,25 @@ def run_discovery(
         outcome,
         getattr(saved, "source_failure", False),
     )
+
+
+def require_bounded_resume(cycle, options, *, partial):
+    """Manual continuation is exact-cycle, never authority to create a new one."""
+    expected_id = os.getenv("LINKEDIN_RESUME_CYCLE_ID") or None
+    expected_sequence = os.getenv("LINKEDIN_RESUME_SEQUENCE") or None
+    limit = os.getenv("LINKEDIN_SOURCE_HTTP_LIMIT") or None
+    if not any((expected_id, expected_sequence, limit)):
+        return None
+    if (partial or not expected_id or not expected_sequence
+            or not expected_id.isascii() or not expected_id.isdecimal()
+            or not expected_sequence.isascii() or not expected_sequence.isdecimal()
+            or int(expected_id)<1 or int(expected_sequence)<1
+            or not cycle or cycle.get("cycle_id")!=int(expected_id)
+            or cycle.get("discovery_sequence")!=int(expected_sequence)
+            or cycle.get("search_status") not in {"running","sealed"}
+            or limit not in {"50","800"}):
+        raise DiscoveryError("bounded resume cycle/physical-budget preflight failed")
+    cap=int(limit)
+    options["attempts"]=min(options["attempts"],cap)
+    options["detail_attempts"]=min(options["detail_attempts"],cap)
+    return cap

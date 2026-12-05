@@ -39,6 +39,27 @@ Current historical barriers are cycles50,51,71 and78 expired debt rows; these
 are newer live findings, not the previous65-row snapshot. Generation71 remains
 23,745 rows from cycle49. Nothing in this continuation accepts those obligations.
 
+December5 operational results:
+
+- Four bounded classification invocations reclaimed the stale claim through the
+  existing eligibility path and reached0 pending/processing/failed. The old
+  discovered cohort is settled at709 complete +5 source-confirmed unavailable.
+- Full workflow `47487418414` on release
+  `e3f1de51d30923e4eda3d0ab3ebdb77ad860cd8c` passed all four jobs after renewal.
+  It created current cycle73 and committed19 search pages before its bounded
+  budget checkpoint;98 distinct detail tasks were discovered. Search remains
+  resumable, and publication accurately remains deferred rather than fresh.
+- The delayed overnight-continuation approval was revalidated against that new
+  cycle. `recover_linkedin_cohort.py` was requalified to resume **only73/73**,
+  configuration10, and a fixed reviewed release. It cannot create replacement
+  cycles. Each source workflow has an explicit combined50-physical-request cap
+  across search and details; existing runtime and300-task ceilings remain.
+  It waits for shared cooldowns, performs native identity/readback checks between
+  invocations, classifies eligible work through existing workflows, and stops on
+  actual source/workflow failures, changed release/identity, or3 no-progress runs.
+  Maximum32 invocations of each kind and24 hours; no publication/debt overrides.
+  Current receipts/status live under `docs/audits/2026-12-05-linkedin-continuation/`.
+
 ## November22 operational follow-up
 
 The initial recovery did not restore reliable execution. Three subsequent

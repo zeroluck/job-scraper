@@ -1,0 +1,243 @@
+"""Bounded exact-cycle continuation via existing serialized GitHub workflows.
+
+Pins a reviewed branch/SHA and one sealed cycle. Never creates discovery cycles,
+changes policies/counters, accepts debt, installs a service, or finalizes publication.
+"""
+import argparse
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from urllib.parse import quote
+import re
+import signal
+
+REPO = "zeroluck/job-scraper"
+
+
+class RecoveryBlocked(RuntimeError):
+    pass
+
+
+def decision(state, cycle_id, sequence, revision, now):
+    if state["configuration_revision"] != revision:
+        raise RecoveryBlocked("configuration revision changed")
+    diagnostic = state["diagnostic"]
+    if diagnostic["leased_tasks"]:
+        raise RecoveryBlocked("a detail lease remains without a completed workflow readback")
+    classification = diagnostic["classification"]
+    if classification["failed"]:
+        raise RecoveryBlocked("classification failures require review; no automatic overrides")
+    if classification["processing"]:
+        cutoff = now - timedelta(minutes=30)
+        claimed_at = classification.get("oldest_claim_at")
+        if claimed_at and datetime.fromisoformat(claimed_at.replace("Z", "+00:00")) < cutoff:
+            return "classify", 0
+        raise RecoveryBlocked("active classification claim remains without a running workflow")
+    if classification["pending"]:
+        return "classify", 0
+    if state["eligible_total"] == 0 and diagnostic["search_status"] == "sealed":
+        if diagnostic["requirement_count"]:
+            raise RecoveryBlocked("unsatisfied requirements remain without eligible detail work")
+        return "complete", 0
+    selected = state["selected"] or {}
+    if (selected.get("cycle_id"), selected.get("discovery_sequence")) != (cycle_id, sequence) or selected.get("search_status") not in {"running","sealed"}:
+        raise RecoveryBlocked("selected running/sealed cycle identity changed")
+    policy = diagnostic["source_policy"]
+    if policy["circuit_state"] != "closed":
+        raise RecoveryBlocked("source challenge circuit is open")
+    cooldown = policy.get("cooldown_until")
+    if cooldown and cooldown != "-infinity":
+        wait = (datetime.fromisoformat(cooldown.replace("Z", "+00:00")) - now).total_seconds()
+        if wait > 0:
+            return "wait", min(wait, 60)
+    if diagnostic["actionable_tasks"] == 0 and selected["search_status"] == "sealed":
+        return "wait", 30
+    return "source", 0
+
+
+def native_state(cycle_id):
+    sql = f"""BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SET LOCAL statement_timeout='30s'; SET LOCAL lock_timeout='3s';
+DO $$ BEGIN IF current_database()<>'jobs'
+ OR (SELECT oid FROM pg_database WHERE datname=current_database())<>299919
+ OR (SELECT system_identifier::text FROM pg_control_system())<>'7701229561420400865'
+ THEN RAISE EXCEPTION 'Native identity rejected'; END IF; END $$;
+SELECT json_build_object('at',clock_timestamp(),
+ 'configuration_revision',public.get_scraper_configuration()->'revision',
+ 'selected',(SELECT jsonb_build_object('cycle_id',v->'cycle_id','discovery_sequence',v->'discovery_sequence','search_status',v->'search_status') FROM (SELECT public.get_resumable_linkedin_discovery_cycle(false) v)s WHERE v IS NOT NULL),
+ 'eligible_total',(SELECT count(*) FROM public.linkedin_discovery_tasks WHERE status IN ('pending','failed_retryable') AND attempt_count<max_attempts),
+ 'page_count',(SELECT count(*) FROM public.linkedin_ingestion_pages p JOIN public.linkedin_discovery_cycle_scopes s USING(ingestion_run_id) WHERE s.discovery_cycle_id={cycle_id}),
+ 'diagnostic',public.linkedin_publication_diagnostics({cycle_id})); ROLLBACK;"""
+    result = subprocess.run(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "proxmox",
+        "pct exec 337 -- runuser -u postgres -- psql -XqAt -v ON_ERROR_STOP=1 -d jobs"],
+        input=sql, text=True, capture_output=True, timeout=90)
+    if result.returncode:
+        raise RecoveryBlocked(f"native readback failed (exit {result.returncode}); no dispatch")
+    return json.loads(result.stdout)
+
+
+def gh(*args):
+    result = subprocess.run(["gh", *args], text=True, capture_output=True, timeout=60)
+    if result.returncode:
+        raise RecoveryBlocked(f"GitHub operation failed (exit {result.returncode}); inspect the last recorded operation before retrying")
+    return result.stdout
+
+
+def busy():
+    return any(json.loads(gh("run", "list", "--repo", REPO, "--status", status,
+        "--limit", "100", "--json", "databaseId,workflowName,headSha")) for status in ("in_progress", "queued"))
+
+
+def save(path, value):
+    if path.name == "status.json":
+        value = {**value, "updated_at": datetime.now(timezone.utc).isoformat()}
+    pending = path.with_suffix(".pending")
+    pending.write_text(json.dumps(value, indent=2) + "\n")
+    pending.replace(path)
+
+
+def dispatch(action, args):
+    sha = json.loads(gh("api", f"repos/{REPO}/commits/{quote(args.ref, safe='')}"))["sha"]
+    if sha != args.sha:
+        raise RecoveryBlocked("reviewed release reference changed")
+    if action == "source":
+        workflow = "scrape_jobs.yml"
+        inputs = {"lookback_hours":48,"archetype":"","reset_linkedin_circuit":"false",
+                  "resume_cycle_id":args.cycle_id,"resume_sequence":args.sequence,"source_attempt_limit":50}
+    else:
+        workflow = "freehire_compat.yml"
+        inputs = {"limit": 100, "apply": "true", "drain_backlog": "false",
+                  "replacement_backfill": "false", "request_budget": 10, "max_durable_attempts": 6}
+    output = gh("workflow", "run", workflow, "--repo", REPO, "--ref", args.ref,
+                *[part for key, value in inputs.items() for part in ("-f", f"{key}={value}")])
+    match = re.search(r"/actions/runs/(\d+)", output)
+    if not match:
+        raise RecoveryBlocked("dispatch identity uncertain; do not dispatch a duplicate")
+    return match[1]
+
+
+def wait_run(run_id, args, on_poll=None):
+    started = time.monotonic()
+    while time.monotonic() - started < 5400:
+        run = json.loads(gh("run", "view", run_id, "--repo", REPO, "--json", "headSha,status,conclusion,url"))
+        if run["headSha"] != args.sha:
+            raise RecoveryBlocked("workflow did not use the reviewed SHA")
+        if on_poll:
+            on_poll(run)
+        if run["status"] == "completed":
+            return run
+        time.sleep(30)
+    raise RecoveryBlocked("workflow completion deadline exceeded; existing workflow remains bounded by its own limits")
+
+
+def run(args):
+    folder = Path(args.evidence_dir).resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    if args.dry_run:
+        state = native_state(args.cycle_id)
+        action, seconds = decision(state, args.cycle_id, args.sequence, args.configuration_revision, datetime.now(timezone.utc))
+        print(json.dumps({"action": action, "wait_seconds": seconds, "state": state}, indent=2))
+        return
+    lock = folder / "controller.lock"
+    with lock.open("x") as handle:
+        handle.write(str(os.getpid()))
+    record = {"pid": os.getpid(), "started_at": datetime.now(timezone.utc).isoformat(),
+              "cycle_id": args.cycle_id, "sequence": args.sequence, "ref": args.ref,
+              "sha": args.sha, "source_runs": 0, "classification_runs": 0, "runs": [], "status": "running"}
+    deadline = datetime.now(timezone.utc) + timedelta(hours=args.hours)
+    no_progress = 0
+    try:
+        while datetime.now(timezone.utc) < deadline:
+            save(folder / "status.json", record)
+            if busy():
+                time.sleep(60)
+                continue
+            state = native_state(args.cycle_id)
+            record["latest_state"] = state
+            action, seconds = decision(state, args.cycle_id, args.sequence, args.configuration_revision, datetime.now(timezone.utc))
+            record["next_action"] = action
+            if action == "complete":
+                record["status"] = "discovered_cohort_complete_publication_contract_unchanged"
+                return
+            if action == "wait":
+                time.sleep(max(1, seconds))
+                continue
+            counter = "source_runs" if action == "source" else "classification_runs"
+            if record[counter] >= args.max_runs:
+                raise RecoveryBlocked(f"bounded {counter} ceiling reached")
+            index = len(record["runs"]) + 1
+            save(folder / f"{index:03d}-before.json", state)
+            record["last_operation"] = f"dispatch_{action}"
+            save(folder / "status.json", record)
+            run_id = dispatch(action, args)
+            record[counter] += 1
+            record["active_run_id"] = run_id
+            save(folder / "status.json", record)
+            def heartbeat(view):
+                record["workflow_status"] = view
+                save(folder / "status.json", record)
+            result = wait_run(run_id, args, on_poll=heartbeat)
+            after = native_state(args.cycle_id)
+            save(folder / f"{index:03d}-after.json", after)
+            record["runs"].append({"action": action, "run_id": run_id, **result})
+            record["latest_state"] = after
+            record.pop("active_run_id", None)
+            save(folder / "status.json", record)
+            if result["conclusion"] != "success":
+                raise RecoveryBlocked(f"workflow {run_id} failed; persisted readback retained; no blind retry")
+            if action == "source":
+                progressed=(after["page_count"]>state["page_count"] or after["diagnostic"]["requirement_count"]<state["diagnostic"]["requirement_count"])
+                no_progress = 0 if progressed else no_progress+1
+                if no_progress >= 3:
+                    raise RecoveryBlocked("three source invocations without cohort progress")
+            elif after["diagnostic"]["classification"]["pending"] >= state["diagnostic"]["classification"]["pending"]:
+                raise RecoveryBlocked("classification invocation did not drain pending work")
+        record["status"] = "bounded_recovery_time_window_finished"
+    except BaseException as error:
+        record["status"] = "stopped" if isinstance(error, KeyboardInterrupt) else "blocked"
+        record["reason"] = f"{type(error).__name__}: {error}"
+        print(record["reason"], flush=True)
+        return 1
+    finally:
+        record["updated_at"] = datetime.now(timezone.utc).isoformat()
+        save(folder / "status.json", record)
+        lock.unlink()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cycle-id", type=int, required=True)
+    parser.add_argument("--sequence", type=int, required=True)
+    parser.add_argument("--configuration-revision", type=int, required=True)
+    parser.add_argument("--ref", required=True)
+    parser.add_argument("--sha", required=True)
+    parser.add_argument("--evidence-dir", required=True)
+    parser.add_argument("--max-runs", type=int, default=32)
+    parser.add_argument("--hours", type=int, default=24)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--background", action="store_true")
+    args = parser.parse_args()
+    if min(args.cycle_id, args.sequence, args.configuration_revision) < 1 or not 1 <= args.max_runs <= 32 or not 1 <= args.hours <= 24 or not re.fullmatch(r"[a-f0-9]{40}", args.sha):
+        parser.error("invalid identity or bounded recovery limits")
+    if args.background:
+        folder = Path(args.evidence_dir).resolve()
+        folder.mkdir(parents=True, exist_ok=True)
+        if (folder / "controller.lock").exists():
+            raise SystemExit("Recovery controller lock exists; inspect its owner before starting another")
+        with (folder / "controller.log").open("a") as log:
+            process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()),
+                *[arg for arg in sys.argv[1:] if arg != "--background"]], stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        print(json.dumps({"pid": process.pid, "status_file": str(folder / "status.json")}))
+    else:
+        def stop(_signal, _frame):
+            raise KeyboardInterrupt("controller stop requested; no further dispatches")
+        signal.signal(signal.SIGTERM, stop)
+        raise SystemExit(run(args) or 0)
+
+
+if __name__ == "__main__":
+    main()
