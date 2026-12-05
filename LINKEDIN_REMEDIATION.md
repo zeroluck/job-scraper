@@ -1,5 +1,44 @@
 # LinkedIn remediation — 2026-11-21
 
+## December5 refresh after idle interval
+
+The November22 proposed overnight cycle70 controller was **not started**. Before
+acting on the delayed approval, fresh native and GitHub state was collected.
+The old637-task plan was obsolete: scheduled/recovery runs had advanced to sealed
+cycle72, completed709 original-cohort tasks, and confirmed4 unavailable postings.
+One original task remained terminal after throttle-heavy attempts. Classification
+had290 pending jobs and1 stale claim. No detail leases or actionable details
+remained; strict publication still had one task requirement plus historical barriers.
+
+The current failure was **expired native `JOB_DATA_API_TOKEN`**, not another
+LinkedIn transport failure. All worker/gate/health calls failed with
+`PGRST303: JWT expired` after the previous runner token expired December1.
+The existing server-held signer was used to renew only the GitHub `job_runner`
+secret at `2026-12-05T05:53:51Z`, with database/OID/cluster and zero-active-workflow
+guards. No bearer or private-key bytes were logged or staged. New expiry:
+`2027-01-04T05:53:45Z`. Actual SDK/read-only reporting qualification passed in
+run `47486136957`. Production unattended renewal is still not installed; staged
+renewal timers are not consumer installation evidence.
+
+`check_data_api_expiry.py` now reports only expiry/lifetime, warns7 days before
+expiry, and gives an explicit failure before worker requests for expired tokens.
+This is diagnostic decoding, not an authorization bypass. The watchdog issue step
+runs even when API/health setup fails, so expired credentials cannot silently
+disable the only alert. Health includes the actual credential expiry metadata.
+
+The one throttle-exhausted posting (task178725, source4490150836) was reviewed
+against all its retained attempts: only429 and unconfirmed404 responses. A
+single exact-ID extension raised max_attempts5→6 while retaining attempt_count5
+and all error/request history. No requirement/debt was accepted. Guarded scraper
+run `47486978942` obtained429→404→404 with fresh grants under the same lease and
+recorded `source_unavailable_404_confirmed` at attempt6. This satisfied the real
+terminal-evidence predicate. Original cohort outcome:709 complete +5 confirmed
+unavailable; zero actionable tasks, leases, or unsatisfied task requirements.
+
+Current historical barriers are cycles50,51,71 and78 expired debt rows; these
+are newer live findings, not the previous65-row snapshot. Generation71 remains
+23,745 rows from cycle49. Nothing in this continuation accepts those obligations.
+
 ## November22 operational follow-up
 
 The initial recovery did not restore reliable execution. Three subsequent
@@ -41,6 +80,24 @@ that resumable checkpoint explicitly. It releases the lease and reports
 retry allowance, real challenges, and broken contracts remain failures.
 Gate/watchdog output includes the discovery outcome and an active-cooldown
 alert, so bounded execution success cannot be mistaken for fresh publication.
+
+Live verification after those corrections:
+
+- `45080265788`: scraper-only success,10 physical HTTP200 responses,10 task
+  applications, zero leases; explicit `budget_deferred` at its request ceiling.
+- `45081397185`: the complete publication pipeline succeeded across scraping,
+  classification, gate, and watchdog. Details applied21 more tasks before the
+  runtime checkpoint. Classification applied18 results plus2 metadata updates
+  using1/10 provider requests. The gate reported discovery `budget_deferred`
+  separately from strict publication `deferred`, with generation71 unchanged.
+- The follow-up cohort decreased from674 to637 actionable tasks. Classification
+  pending/processing/failed and detail leases were zero after the full invocation.
+  This is verified progress, not a completed backlog or historical publication.
+
+An unstarted bounded controller candidate and its tests were retained privately
+as `unstarted_recover_linkedin_cohort.py` and
+`unstarted_test_recover_linkedin_cohort.py` in the ignored evidence archive.
+It was not deployed or used to replay the obsolete cycle70 plan after approval.
 
 ## Authority and decisions
 

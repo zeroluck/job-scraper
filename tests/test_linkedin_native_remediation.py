@@ -184,3 +184,23 @@ def test_diagnostic_runs_as_real_runner_without_finalizing(native):
     assert result["predecessor_ids"]==[]
     assert result["requirement_count"]==0
     assert result["publication"] is None
+
+
+def test_explicit_throttle_retry_extension_preserves_history_and_requires_new_terminal_evidence(native):
+    native("UPDATE public.linkedin_source_request_policy SET circuit_state='closed',circuit_reason=NULL,opened_at=NULL,open_until=NULL,cooldown_until=now(),next_allowed_at=now()")
+    native("""INSERT INTO public.linkedin_discovery_tasks(source_job_id,requirement_key,first_ingestion_run_id,first_query_scope,first_observed_at,latest_observed_at,search_card,status,attempt_count,max_attempts,last_error_code,completed_at)
+VALUES ('reviewed-retry','first','00000000-0000-0000-0000-000000000001','{}',now(),now(),'{}','failed_terminal',5,5,'source_rate_limited',now());""")
+    assert native("SELECT public.linkedin_actionable_task_count()",role='job_runner').stdout.strip()=='0'
+    # One explicit administrative eligibility extension, never a counter reset.
+    native("UPDATE public.linkedin_discovery_tasks SET max_attempts=6,status='failed_retryable',completed_at=NULL WHERE source_job_id='reviewed-retry'")
+    task=json.loads(native("SELECT row_to_json(t) FROM public.claim_linkedin_discovery_tasks('review',1,'oldest')t",role='job_runner').stdout)
+    assert task['attempt_count']==5 and task['max_attempts']==6
+    prefix=f"task:{task['id']}:{task['lease_token']}:reviewed-retry"
+    for i,response in enumerate(('not_found_unconfirmed','terminal_unavailable')):
+        native('UPDATE public.linkedin_source_request_policy SET next_allowed_at=now()')
+        grant=json.loads(native(f"SELECT public.acquire_linkedin_request_grant('adaptive-detail','detail','{prefix}:{i}')",role='job_runner').stdout)
+        native(f"SELECT public.finish_linkedin_request_grant('{grant['grant_id']}','adaptive-detail','{response}',404)",role='job_runner')
+    native(f"SELECT public.transition_linkedin_discovery_task({task['id']},'review','{task['lease_token']}','terminal_unavailable',NULL,'source_unavailable_404_confirmed')",role='job_runner')
+    result=json.loads(native(f"SELECT row_to_json(t) FROM public.linkedin_discovery_tasks t WHERE id={task['id']}",role='job_runner').stdout)
+    assert result['attempt_count']==6 and result['status']=='terminal_unavailable'
+    assert native("SELECT public.linkedin_actionable_task_count()",role='job_runner').stdout.strip()=='0'

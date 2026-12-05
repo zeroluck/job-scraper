@@ -14,6 +14,9 @@ runs:
           echo 'Production object storage must remain on Supabase.' >&2
           exit 1
         fi
+    - name: Check target credential expiry before worker requests
+      shell: bash
+      run: python scripts/check_data_api_expiry.py
     - name: Combine public and private CA roots for HTTPX and Requests
       shell: bash
       run: python scripts/configure_data_api.py

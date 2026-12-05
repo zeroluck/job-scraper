@@ -199,6 +199,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python scripts/linkedin_health.py
       - name: File or refresh gate-stall issue
+        if: ${{ always() }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GATE_OUTCOME: ${{ needs.publication_gate.outputs.outcome }}
@@ -208,7 +209,11 @@ jobs:
           GATE_GENERATION: ${{ needs.publication_gate.outputs.generation }}
           DISCOVERY_OUTCOME: ${{ needs.publication_gate.outputs.discovery_outcome }}
           HEALTH_ALERTS: ${{ steps.health.outputs.alerts }}
+          HEALTH_CHECK_OUTCOME: ${{ steps.health.outcome }}
         run: |
+          if [ "$HEALTH_CHECK_OUTCOME" != success ]; then
+            HEALTH_ALERTS="Health read failed; verify native API credential expiry/connectivity. ${HEALTH_ALERTS}"
+          fi
           if [ -z "$GATE_OUTCOME" ]; then
             GATE_OUTCOME=unreported
           fi

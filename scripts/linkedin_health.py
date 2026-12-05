@@ -75,6 +75,8 @@ def assess(diagnostic, runs, *, now):
 def main():
     import config
     from data_client import create_data_client
+    from scripts.check_data_api_expiry import expiry_status
+    credential=expiry_status(os.environ.get("JOB_DATA_API_TOKEN",""))
     db=create_data_client(config)
     diagnostic=db.rpc("linkedin_publication_diagnostics",{"p_cycle_id":None}).execute().data
     repo=os.getenv("GITHUB_REPOSITORY","zeroluck/job-scraper")
@@ -89,6 +91,10 @@ def main():
         if scrape and scrape.get("started_at") and not scrape["started_at"].startswith("0001-"):
             run["scrapeStartedAt"]=scrape["started_at"]
     metrics,alerts=assess(diagnostic,runs,now=now)
+    metrics["data_api_credential_expires_at"]=credential["expires_at"]
+    metrics["data_api_credential_remaining_seconds"]=credential["remaining_seconds"]
+    if credential["status"]!="valid_lifetime":
+        alerts.append(f"Native Data API credential {credential['status']}; renew before {credential['expires_at']}")
     print(json.dumps({"metrics":metrics,"alerts":alerts},indent=2))
     for alert in alerts:
         print("::warning::"+alert)
