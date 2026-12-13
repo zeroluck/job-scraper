@@ -32,6 +32,47 @@ actual runner/API read qualification, and a bounded live continuation with nativ
 readback. Continued throttling, historical completeness and unattended consumer
 credential renewal remain separate acceptance gates.
 
+Verified execution results, through `2026-12-13T03:27:32Z`:
+
+- Deployed supervision/health commits `4e566d7` and `7f1145e`;28 focused tests,
+  actionlint and diff checks passed. Actual SDK/health qualification
+  `49059110136` passed. Independent watchdog `49059216990` passed while the
+  writer was active and posted the overdue-detail/starvation alert to issue14.
+  Its direct dependencies are pinned to the versions exercised by that run.
+- Exact73/73 continuation `49058567771` succeeded across all four pipeline jobs.
+  Eleven real terminal no-results responses brought cycle73 to338 pages and
+  all13 completed scopes; sealing occurred at `2026-12-13T03:05:53.064678Z`.
+  Declared covered-through remains December5, not the December13 seal time.
+- Native fixed-cohort readback proved7 task applications,7 distinct canonical
+  IDs,7 new canonical rows, zero broken listing links and zero retained leases.
+  Classification settled all7; pending/processing/failed returned to zero.
+  The remaining cohort is1,003 pending +1 retryable =1,004 tasks; requirements
+  declined1,598→1,591. Publication is still generation71 with78 expired debt rows
+  and failed predecessors50/51/71. No debt/coverage loss was accepted.
+- Persisted canary grants prove28 physical HTTP responses within the combined50
+  ceiling: search11×200 +3×429; details7×200 +7×429. There are no unfinished
+  grants or missing detail-attempt receipts. The final detail lease was released
+  for a persisted cooldown/runtime checkpoint, not declared completed.
+- A new bounded local controller started at `2026-12-13T03:27:07Z`, pinned to
+  `recovery/linkedin-cohort73-20261213` /
+  `7f1145e9ec58e23f815bf54e4a4aa2e4ea041178`, cycle73/sequence73 and revision10.
+  Deadline: `2026-12-14T03:27:07Z`; maximum32 source and32 classification runs;
+  each source run keeps the combined50-request and existing300-task ceilings.
+  First active workflow: `49061580258`. It cannot create a replacement cycle.
+  Live status/receipts are in the ignored audit directory
+  `docs/audits/2026-12-13-linkedin-continuation/`. Starting a controller is not
+  completed drainage or always-on service deployment.
+- Additional already-executed egress evidence was inspected: control
+  `49057060047` returned200,200,429; larger paired `49057460801` returned429 on
+  both first requests. Keep production shared pacing. No additional experiment
+  was dispatched by this remediation; independent runner budgets failed this
+  qualification, despite the earlier four-request smoke success.
+- Fresh CT335 service metadata confirms stage-only runner renewal is active;
+  production `autonomy337-renew-job_runner.{service,timer}` are absent. Consumer
+  activation needs the approved repository-scoped GitHub App installation/refresh
+  identity and functional consumer readback. The current interactive OAuth login
+  is not that unattended credential. Existing runner expiry is January4,2027.
+
 ## December5 refresh after idle interval
 
 The November22 proposed overnight cycle70 controller was **not started**. Before
