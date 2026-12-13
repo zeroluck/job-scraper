@@ -1,0 +1,66 @@
+name: Bounded LinkedIn recovery supervisor
+
+on:
+  workflow_dispatch:
+    inputs:
+      cycle_id:
+        description: Exact freshly reviewed resumable cycle ID
+        type: string
+        required: true
+      discovery_sequence:
+        description: Exact discovery sequence
+        type: string
+        required: true
+      configuration_revision:
+        description: Reviewed configuration revision
+        type: string
+        required: true
+      release_sha:
+        description: Reviewed full SHA; must equal the dispatched workflow release
+        type: string
+        required: true
+
+concurrency:
+  group: linkedin-bounded-recovery-supervisor
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  supervise:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      JOB_DATA_API_URL: https://pgsql.jdb.l.cd
+      JOB_DATA_API_TOKEN: ${{ secrets.JOB_DATA_API_TOKEN }}
+      JOB_STORAGE_BACKEND: supabase
+      GH_TOKEN: ${{ github.token }}
+      LINKEDIN_RECOVERY_STATE_BACKEND: data_api
+      LINKEDIN_SUPERVISOR_RUN_ID: ${{ github.run_id }}
+      EXPECTED_CYCLE: ${{ inputs.cycle_id }}
+      EXPECTED_SEQUENCE: ${{ inputs.discovery_sequence }}
+      EXPECTED_REVISION: ${{ inputs.configuration_revision }}
+      EXPECTED_SHA: ${{ inputs.release_sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install python-dotenv==1.2.4 supabase==2.34.1 certifi==2026.11.20
+      - uses: ./.github/actions/configure-data-api
+      - name: Supervise exact-cycle workers within a five-hour deadline
+        run: |
+          test "$EXPECTED_SHA" = "$GITHUB_SHA"
+          python scripts/recover_linkedin_cohort.py \
+            --cycle-id "$EXPECTED_CYCLE" --sequence "$EXPECTED_SEQUENCE" \
+            --configuration-revision "$EXPECTED_REVISION" \
+            --ref "$GITHUB_REF_NAME" --sha "$EXPECTED_SHA" \
+            --hours 5 --max-runs 10 --evidence-dir "$RUNNER_TEMP/recovery"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bounded-recovery-evidence
+          path: ${{ runner.temp }}/recovery/
+          retention-days: 30

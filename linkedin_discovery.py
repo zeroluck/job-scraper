@@ -767,6 +767,12 @@ def run_discovery(
 ) -> DiscoveryResult:
     run_started = time.monotonic()
     options = adaptive_options(configuration.settings)
+    if os.getenv("LINKEDIN_SEARCH_SLICE_SECONDS"):
+        if os.getenv("LINKEDIN_SEARCH_SLICE_SECONDS") != "360":
+            raise DiscoveryError("invalid bounded search slice")
+        total_runtime = options["search_runtime"] + options["detail_runtime"]
+        options["search_runtime"] = min(options["search_runtime"], 360)
+        options["detail_runtime"] = total_runtime - options["search_runtime"]
     user_agent = os.getenv("LINKEDIN_USER_AGENT") or user_agents.USER_AGENTS[0]
     requested_scope_keys = [
         scope_key(scope_definition(execution, config.LINKEDIN_JOB_TYPE, config.LINKEDIN_F_WT))

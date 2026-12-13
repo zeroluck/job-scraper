@@ -111,6 +111,7 @@ jobs:
           LINKEDIN_DISCOVERY_MODE: adaptive_queue
           LINKEDIN_REQUIRE_CONTIGUOUS_COVERAGE: "true"
           LINKEDIN_CONTIGUOUS_RECOVERY_CAP_HOURS: "336"
+          LINKEDIN_SEARCH_SLICE_SECONDS: "360"
           LINKEDIN_CAPTURE_AFTER_CYCLE_ID: ${{ inputs.capture_after_cycle_id || '' }}
           LINKEDIN_CAPTURE_AFTER_SEQUENCE: ${{ inputs.capture_after_sequence || '' }}
           LINKEDIN_RESUME_CYCLE_ID: ${{ inputs.resume_cycle_id || '' }}

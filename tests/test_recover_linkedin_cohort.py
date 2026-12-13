@@ -191,3 +191,46 @@ def test_resume_refuses_changed_or_uncertain_authority_without_dispatch(monkeypa
         with pytest.raises(RecoveryBlocked):
             recovery.run(args)
         assert (tmp_path/"status.json").read_text() == original
+
+
+def test_api_state_paginates_future_work_without_claims_or_mutating_rpcs(monkeypatch):
+    import data_client
+    calls=[]
+    class DB:
+        options=SimpleNamespace(headers={})
+        def rpc(self,name,params=None,**kwargs):
+            assert kwargs=={'get':True}
+            calls.append(name)
+            value={'get_scraper_configuration':{'revision':10},
+                'get_resumable_linkedin_discovery_cycle':{'cycle_id':74,'discovery_sequence':74,
+                    'search_status':'running','scopes':[{'scope_key':'scope','committed_page_count':46}]},
+                'linkedin_publication_diagnostics':{'requested_cycle_id':74}}[name]
+            return SimpleNamespace(execute=lambda:SimpleNamespace(data=value))
+        def table(self,name):
+            assert name=='linkedin_discovery_tasks'
+            return self
+        def select(self,*a): return self
+        def in_(self,*a): return self
+        def order(self,*a): return self
+        def range(self,start,end):
+            self.offset=start
+            return self
+        def execute(self):
+            rows=([{'attempt_count':0,'max_attempts':5}]*500 if self.offset==0
+                  else [{'attempt_count':5,'max_attempts':5},{'attempt_count':4,'max_attempts':5}])
+            return SimpleNamespace(data=rows)
+    db=DB()
+    monkeypatch.setattr(data_client,'create_data_client',lambda:db)
+    result=recovery.api_state(74)
+    assert result['eligible_total']==501 and result['page_count']==46
+    assert result['configuration_revision']==10 and result['selected']['cycle_id']==74
+    assert db.options.headers['Prefer']=='tx=rollback'
+    assert calls==['get_scraper_configuration','get_resumable_linkedin_discovery_cycle','linkedin_publication_diagnostics']
+
+
+def test_supervisor_does_not_wait_on_itself_but_still_waits_for_workers(monkeypatch):
+    monkeypatch.setenv('LINKEDIN_SUPERVISOR_RUN_ID','123')
+    monkeypatch.setattr(recovery,'gh',lambda *a:json.dumps([{'databaseId':123}]))
+    assert recovery.busy() is False
+    monkeypatch.setattr(recovery,'gh',lambda *a:json.dumps([{'databaseId':123},{'databaseId':456}]))
+    assert recovery.busy() is True

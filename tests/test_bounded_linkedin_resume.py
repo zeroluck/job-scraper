@@ -182,7 +182,7 @@ def test_successor_capture_contains_stale_frontier_and_retains_combined_budget(m
     original=deepcopy(predecessor)
     for name,value in {'LINKEDIN_CAPTURE_AFTER_CYCLE_ID':'73','LINKEDIN_CAPTURE_AFTER_SEQUENCE':'73',
         'LINKEDIN_REQUIRE_CONTIGUOUS_COVERAGE':'true','LINKEDIN_CONTIGUOUS_RECOVERY_CAP_HOURS':'336',
-        'LINKEDIN_SOURCE_HTTP_LIMIT':'50'}.items():
+        'LINKEDIN_SOURCE_HTTP_LIMIT':'50','LINKEDIN_SEARCH_SLICE_SECONDS':'360'}.items():
         monkeypatch.setenv(name,value)
     monkeypatch.setattr(discovery.supabase_utils,'get_resumable_linkedin_discovery_cycle',lambda **kw:predecessor)
     monkeypatch.setattr(discovery.supabase_utils,'supabase',SimpleNamespace(rpc=lambda *a,**kw:
@@ -205,11 +205,13 @@ def test_successor_capture_contains_stale_frontier_and_retains_combined_budget(m
     monkeypatch.setattr(discovery.supabase_utils,'create_linkedin_discovery_cycle',create)
     def page(*args,**kwargs):
         assert kwargs['physical_limit']==50 and kwargs['maximum_lookback_seconds']==336*3600
+        assert 350<kwargs['deadline']-discovery.time.monotonic()<=360
         kwargs['physical_attempts'][0]+=1
         raise discovery.DiscoveryBudgetDeferred('search runtime allocation')
     monkeypatch.setattr(discovery,'_request_page',page)
     def drain(*args,**kwargs):
         assert kwargs['physical_limit']==49
+        assert 1900<kwargs['deadline']-discovery.time.monotonic()<=1920
         return discovery.DetailDrainResult(['canonical'],outcome='budget_deferred')
     monkeypatch.setattr(discovery,'_drain_tasks',drain)
     for name in ('seal_linkedin_discovery_cycle','fail_linkedin_discovery_cycle','resolve_eligible_failed_linkedin_discovery_cycles'):

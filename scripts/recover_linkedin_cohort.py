@@ -60,6 +60,8 @@ def decision(state, cycle_id, sequence, revision, now):
 
 
 def native_state(cycle_id):
+    if os.getenv("LINKEDIN_RECOVERY_STATE_BACKEND") == "data_api":
+        return api_state(cycle_id)
     sql = f"""BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL statement_timeout='30s'; SET LOCAL lock_timeout='3s';
 DO $$ BEGIN IF current_database()<>'jobs'
@@ -78,6 +80,41 @@ SELECT json_build_object('at',clock_timestamp(),
     if result.returncode:
         raise RecoveryBlocked(f"native readback failed (exit {result.returncode}); no dispatch")
     return json.loads(result.stdout)
+
+
+def api_state(cycle_id):
+    """Runner read-only state; no SSH/admin credentials or mutating state RPCs."""
+    from data_client import create_data_client
+    db = create_data_client()
+    db.options.headers["Prefer"] = "tx=rollback"
+    configuration = db.rpc("get_scraper_configuration", get=True).execute().data
+    selected = db.rpc("get_resumable_linkedin_discovery_cycle", {"p_partial": False}, get=True).execute().data
+    diagnostic = db.rpc("linkedin_publication_diagnostics", {"p_cycle_id": cycle_id}, get=True).execute().data
+    eligible = 0
+    offset = 0
+    while True:
+        tasks = (db.table("linkedin_discovery_tasks").select("id,attempt_count,max_attempts")
+                 .in_("status", ["pending", "failed_retryable"]).order("id")
+                 .range(offset, offset+499).execute().data)
+        eligible += sum(t["attempt_count"] < t["max_attempts"] for t in tasks)
+        if len(tasks) < 500:
+            break
+        offset += 500
+    if diagnostic.get("requested_cycle_id") != cycle_id:
+        raise RecoveryBlocked("API diagnostic cycle identity changed")
+    if selected and selected.get("cycle_id") != cycle_id:
+        raise RecoveryBlocked("API selector changed; no dispatch")
+    return {"at": datetime.now(timezone.utc).isoformat(),
+            "configuration_revision": configuration["revision"],
+            "selected": ({key: selected[key] for key in ("cycle_id", "discovery_sequence", "search_status")}
+                         if selected else None),
+            "eligible_total": eligible,
+            "page_count": sum(s["committed_page_count"] for s in selected["scopes"]) if selected else 0,
+            "scope_windows": [{key:s.get(key) for key in (
+                "scope_key", "source_window_earliest_at", "source_window_latest_at", "status",
+                "expired_window_earliest_at", "expired_window_latest_at", "truncated_window_earliest_at",
+                "truncated_window_latest_at", "committed_page_count")} for s in selected["scopes"]] if selected else [],
+            "diagnostic": diagnostic}
 
 
 def gh(*args):
@@ -112,8 +149,13 @@ def gh(*args):
 
 
 def busy():
-    return any(json.loads(gh("run", "list", "--repo", REPO, "--status", status,
-        "--limit", "100", "--json", "databaseId,workflowName,headSha")) for status in ("in_progress", "queued"))
+    supervisor = os.getenv("LINKEDIN_SUPERVISOR_RUN_ID")
+    for status in ("in_progress", "queued"):
+        runs = json.loads(gh("run", "list", "--repo", REPO, "--status", status,
+            "--limit", "100", "--json", "databaseId,workflowName,headSha"))
+        if any(str(run["databaseId"]) != supervisor for run in runs):
+            return True
+    return False
 
 
 def save(path, value):

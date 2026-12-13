@@ -54,3 +54,15 @@ jobs:
           PY
       - name: Qualify signed SDK GET and read-only configuration RPC
         run: python -m scripts.qualify_data_api
+      - name: Read exact current recovery state without claims or source requests
+        run: |
+          python - <<'PY'
+          import json
+          from data_client import create_data_client
+          from scripts.recover_linkedin_cohort import api_state
+          db = create_data_client()
+          diagnostic = db.rpc('linkedin_publication_diagnostics', {'p_cycle_id': None}, get=True).execute().data
+          state = api_state(diagnostic['requested_cycle_id'])
+          state['diagnostic'].pop('task_examples', None)
+          print(json.dumps(state, indent=2))
+          PY
