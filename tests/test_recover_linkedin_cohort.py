@@ -209,14 +209,19 @@ def test_api_state_paginates_future_work_without_claims_or_mutating_rpcs(monkeyp
             return SimpleNamespace(execute=lambda:SimpleNamespace(data=value))
         def table(self,name):
             assert name=='linkedin_discovery_tasks'
+            self.count_only=False
             return self
-        def select(self,*a): return self
+        def select(self,*a,**kwargs):
+            self.count_only=kwargs.get('head',False)
+            return self
         def in_(self,*a): return self
         def order(self,*a): return self
         def range(self,start,end):
             self.offset=start
             return self
         def execute(self):
+            if self.count_only:
+                return SimpleNamespace(data=None,count=4000)
             rows=([{'attempt_count':0,'max_attempts':5}]*500 if self.offset==0
                   else [{'attempt_count':5,'max_attempts':5},{'attempt_count':4,'max_attempts':5}])
             return SimpleNamespace(data=rows)
@@ -225,6 +230,7 @@ def test_api_state_paginates_future_work_without_claims_or_mutating_rpcs(monkeyp
     result=recovery.api_state(74)
     assert result['eligible_total']==501 and result['page_count']==46
     assert result['configuration_revision']==10 and result['selected']['cycle_id']==74
+    assert result['task_totals']=={'settled':4000,'total':4000}
     assert db.options.headers['Prefer']=='tx=rollback'
     assert calls==['get_scraper_configuration','get_resumable_linkedin_discovery_cycle','linkedin_publication_diagnostics']
 

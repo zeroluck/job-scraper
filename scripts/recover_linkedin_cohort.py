@@ -106,11 +106,21 @@ def api_state(cycle_id):
         raise RecoveryBlocked("API diagnostic cycle identity changed")
     if selected and selected.get("cycle_id") != cycle_id:
         raise RecoveryBlocked("API selector changed; no dispatch")
+    totals = {}
+    for name, statuses in (("settled", ["complete", "terminal_unavailable"]), ("total", None)):
+        query = db.table("linkedin_discovery_tasks").select("id", count="exact", head=True)
+        if statuses:
+            query = query.in_("status", statuses)
+        value = query.execute().count
+        if type(value) is not int:
+            raise RecoveryBlocked("API task count unavailable; no capacity claim")
+        totals[name] = value
     return {"at": datetime.now(timezone.utc).isoformat(),
             "configuration_revision": configuration["revision"],
             "selected": ({key: selected[key] for key in ("cycle_id", "discovery_sequence", "search_status")}
                          if selected else None),
             "eligible_total": eligible,
+            "task_totals": totals,
             "page_count": sum(s["committed_page_count"] for s in selected["scopes"]) if selected else 0,
             "scope_windows": [{key:s.get(key) for key in (
                 "scope_key", "source_window_earliest_at", "source_window_latest_at", "status",
@@ -295,6 +305,18 @@ def run(args):
             record.pop("active_run_id", None)
             record.pop("dispatch_pending", None)
             record["last_operation"] = "workflow_reconciled"
+            if "task_totals" in state and "task_totals" in after:
+                elapsed = (datetime.fromisoformat(after["at"]) - datetime.fromisoformat(state["at"])).total_seconds()/3600
+                settled = after["task_totals"]["settled"] - state["task_totals"]["settled"]
+                admitted = after["task_totals"]["total"] - state["task_totals"]["total"]
+                capacity = {"run_id": run_id, "elapsed_hours": elapsed,
+                    "settled_tasks": settled, "newly_admitted_tasks": admitted,
+                    "net_backlog_reduction": settled-admitted,
+                    "settlements_per_hour": settled/elapsed if elapsed>0 else None,
+                    "ready_tasks_after": after["diagnostic"]["actionable_tasks"],
+                    "coverage_qualified": False}
+                record["runs"][-1]["capacity"] = capacity
+                print(json.dumps({"reconciled_capacity": capacity}), flush=True)
             save(folder / "status.json", record)
             if result["conclusion"] != "success":
                 raise RecoveryBlocked(f"workflow {run_id} failed; persisted readback retained; no blind retry")
