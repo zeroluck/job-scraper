@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 import json
 import subprocess
+import os
 from types import SimpleNamespace
 
 from scripts.recover_linkedin_cohort import decision, RecoveryBlocked
@@ -234,3 +235,14 @@ def test_supervisor_does_not_wait_on_itself_but_still_waits_for_workers(monkeypa
     assert recovery.busy() is False
     monkeypatch.setattr(recovery,'gh',lambda *a:json.dumps([{'databaseId':123},{'databaseId':456}]))
     assert recovery.busy() is True
+
+
+def test_direct_cli_api_mode_reaches_credential_guard_without_network(tmp_path):
+    env={**os.environ,'LINKEDIN_RECOVERY_STATE_BACKEND':'data_api','JOB_DATA_API_URL':'',
+         'JOB_DATA_API_TOKEN':'','PYTHON_DOTENV_DISABLED':'1'}
+    result=subprocess.run([recovery.sys.executable,recovery.__file__,'--cycle-id','74',
+        '--sequence','74','--configuration-revision','10','--ref','reviewed',
+        '--sha','a'*40,'--dry-run','--evidence-dir',str(tmp_path)],
+        env=env,text=True,capture_output=True)
+    assert result.returncode!=0 and 'JOB_DATA_API_URL and JOB_DATA_API_TOKEN' in result.stderr
+    assert 'ModuleNotFoundError' not in result.stderr

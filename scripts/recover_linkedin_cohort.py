@@ -15,6 +15,8 @@ from urllib.parse import quote
 import re
 import signal
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 REPO = "zeroluck/job-scraper"
 
 
