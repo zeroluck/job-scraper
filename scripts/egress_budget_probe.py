@@ -83,17 +83,33 @@ def peers(count, deadline):
     raise RuntimeError('Peer registration timed out')
 
 
+def crossover_schedule(worker):
+    """Equal six-minute arms on the same IP pair: shared-rate vs independent-rate.
+
+    Serial slots alternate IP ownership. This is a shared aggregate-rate control,
+    not a claim that one fixed IP sustains the serial rate.
+    """
+    return [
+        {'slot': slot, 'arm': 'serial' if slot % 2 == 0 else 'parallel',
+         'send': slot % 2 == 1 or (slot // 2) % 2 == worker}
+        for slot in range(12)
+    ]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('phase', choices=['register', 'run'])
     parser.add_argument('--workers', type=int, choices=[1, 2], required=True)
     parser.add_argument('--worker', type=int, choices=[0, 1], required=True)
     parser.add_argument('--attempts', type=int, choices=[2, 10], default=10)
+    parser.add_argument('--design', choices=['simple', 'crossover'], default='simple')
     args = parser.parse_args()
     output = Path(os.environ['RUNNER_TEMP']) / 'egress-probe'
     output.mkdir(exist_ok=True)
     if args.worker >= args.workers:
         raise RuntimeError('Invalid worker index')
+    if args.design == 'crossover' and (args.workers != 2 or args.attempts != 10):
+        raise RuntimeError('Crossover requires exactly two workers and the ten-attempt ceiling')
     if os.environ.get('GITHUB_RUN_ATTEMPT') != '1':
         raise RuntimeError('Reruns are forbidden; use a newly authorized experiment')
     if args.phase == 'register':
@@ -117,13 +133,19 @@ def main():
     # Preserve the configured CA for the public source if present.
     session.verify = os.environ.get('REQUESTS_CA_BUNDLE', True)
     records = []
+    schedule = crossover_schedule(args.worker) if args.design == 'crossover' else [
+        {'slot': index, 'arm': 'simple', 'send': True} for index in range(args.attempts)]
     receipt = {'worker': args.worker, 'workers': args.workers, 'ip': ready['ip'],
                'run_id': os.environ['GITHUB_RUN_ID'], 'sha': os.environ['GITHUB_SHA'],
-               'planned_start': start, 'interval_seconds': 60, 'records': records}
+               'planned_start': start, 'interval_seconds': 60, 'records': records,
+               'design': args.design, 'schedule': schedule,
+               'planned_arm_seconds': {'serial': 360, 'parallel': 360} if args.design == 'crossover' else None}
     path = output / 'result.json'
     last_source_start = None
     try:
-        for index in range(args.attempts):
+        for index, unit in enumerate(schedule):
+            if not unit['send']:
+                continue
             due = start + index * 60
             time.sleep(max(0, due - time.time()))
             if time.monotonic() + 35 >= deadline:
@@ -135,11 +157,14 @@ def main():
                 time.sleep(max(0, last_source_start + 60 - time.monotonic()))
             # Fixed disjoint page indices; same mix in single/paired arms.
             page = index * args.workers + args.worker
-            record = {'index': index, 'page': page, 'started_at': now()}
+            record = {'index': index, 'page': page, 'started_at': now(), 'arm': unit['arm'],
+                      'slot': unit['slot'], 'scheduled_at': due}
             records.append(record)
             path.write_text(json.dumps(receipt, indent=2))
             before = time.monotonic()
             last_source_start = before
+            # Remove guest-cookie history as a changing between-arm variable.
+            session.cookies.clear()
             try:
                 response = session.get(
                     'https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search',

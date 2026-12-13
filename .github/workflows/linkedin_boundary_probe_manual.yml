@@ -1,5 +1,5 @@
 name: Manual LinkedIn egress budget experiment
-run-name: Egress experiment workers=${{ inputs.workers }} attempts=${{ inputs.attempts }}
+run-name: Egress ${{ inputs.design }} workers=${{ inputs.workers }} attempts=${{ inputs.attempts }}
 on:
   workflow_dispatch:
     inputs:
@@ -13,6 +13,11 @@ on:
         type: choice
         options: ['2', '10']
         default: '2'
+      design:
+        description: Simple screen or same-IP shared-rate versus parallel-rate crossover
+        type: choice
+        options: ['simple', 'crossover']
+        default: 'simple'
 concurrency:
   group: linkedin-freehire-pipeline
   cancel-in-progress: false
@@ -40,14 +45,14 @@ jobs:
       - run: pip install requests beautifulsoup4 certifi
       - uses: ./.github/actions/configure-data-api
       - name: Register IP and read-only source state
-        run: python scripts/egress_budget_probe.py register --workers '${{ inputs.workers }}' --worker '${{ matrix.worker }}' --attempts '${{ inputs.attempts }}'
+        run: python scripts/egress_budget_probe.py register --workers '${{ inputs.workers }}' --worker '${{ matrix.worker }}' --attempts '${{ inputs.attempts }}' --design '${{ inputs.design }}'
       - uses: actions/upload-artifact@v4
         with:
           name: egress-ready-${{ matrix.worker }}
           path: ${{ runner.temp }}/egress-probe/ready.json
           retention-days: 7
       - name: Run bounded synchronized source experiment
-        run: python scripts/egress_budget_probe.py run --workers '${{ inputs.workers }}' --worker '${{ matrix.worker }}' --attempts '${{ inputs.attempts }}'
+        run: python scripts/egress_budget_probe.py run --workers '${{ inputs.workers }}' --worker '${{ matrix.worker }}' --attempts '${{ inputs.attempts }}' --design '${{ inputs.design }}'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
