@@ -1,5 +1,37 @@
 # LinkedIn remediation — 2026-11-21
 
+## December13 supervision follow-up
+
+Fresh review found cycle73 still searching, with1,011 due unattempted details,
+1,598 requirements, and zero leases/classifier backlog. The December5 controller
+had stopped on a generic `gh` failure while its sixth workflow later succeeded.
+Strict publication remains generation71, with cycles50/51/71 and78 expired debt
+rows unresolved. These are baseline observations, not completion claims.
+
+`recover_linkedin_cohort.py` now retries transient **read-only** GitHub operations
+at most three times. Dispatches are never replayed automatically. Error receipts
+identify the operation and safe failure category without arbitrary stderr.
+`--resume` reconciles a durable active run before checking global workflow
+activity; counters, no-progress count, exact identity/release and the original
+deadline survive restart. An uncertain dispatch, failed workflow, changed identity,
+or exhausted no-progress bound requires review. Existing evidence is never
+overwritten by a fresh start. Legacy records without durable authorization fields
+are not resumable; reconcile them manually and use a fresh evidence directory.
+
+The read-only health check reports the age of due, unattempted details and flags
+search-before-detail starvation, missing source progress, and null running-cycle
+coverage alongside the existing publication/dispatch/credential signals. It reads
+only `first_observed_at` from eligible attempt-zero tasks; it never claims work or
+calls scope preparation. An independent workflow runs this check every four hours
+without the writer concurrency group and reports failures even if API setup fails.
+It shares GitHub's scheduling failure domain; it is not an off-platform watchdog
+or a demonstrated repair of missing scheduled events.
+
+Acceptance: focused retry/uncertain-dispatch/resume/alert regressions, actionlint,
+actual runner/API read qualification, and a bounded live continuation with native
+readback. Continued throttling, historical completeness and unattended consumer
+credential renewal remain separate acceptance gates.
+
 ## December5 refresh after idle interval
 
 The November22 proposed overnight cycle70 controller was **not started**. Before

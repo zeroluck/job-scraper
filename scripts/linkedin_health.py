@@ -24,6 +24,16 @@ def expected_dispatches(start, end):
     return slots
 
 
+def unattempted_queue_health(db, *, now):
+    """Read only known-eligible attempt-zero tasks; never claim or prepare scopes."""
+    rows = (db.table("linkedin_discovery_tasks")
+        .select("first_observed_at")
+        .in_("status", ["pending", "failed_retryable"])
+        .eq("attempt_count", 0).lte("available_at", now.isoformat())
+        .order("first_observed_at").limit(1).execute().data)
+    return {"oldest_unattempted_detail_at": rows[0]["first_observed_at"] if rows else None}
+
+
 def assess(diagnostic, runs, *, now):
     def parse(value):
         return datetime.fromisoformat(value.replace("Z", "+00:00")) if value and value not in {"-infinity","infinity"} else None
@@ -44,6 +54,8 @@ def assess(diagnostic, runs, *, now):
         "max_scrape_job_start_delay_seconds":max((max(0,(parse(r["scrapeStartedAt"])-parse(r["createdAt"])).total_seconds()) for r in scheduled if r.get("scrapeStartedAt")),default=None),
         "scrape_job_start_observations":sum(bool(r.get("scrapeStartedAt")) for r in scheduled),
         "covered_through_age_seconds":age(diagnostic.get("covered_through_at")),
+        "selected_cycle_search_status":diagnostic.get("search_status"),
+        "oldest_unattempted_detail_age_seconds":age(diagnostic.get("oldest_unattempted_detail_at")),
         "last_source_request_age_seconds":age(diagnostic.get("last_request_at")),
         "classification_pending_age_seconds":age(classification.get("oldest_pending_at")),
         "classification_claim_age_seconds":age(classification.get("oldest_claim_at")),
@@ -56,9 +68,11 @@ def assess(diagnostic, runs, *, now):
         "dispatch_interpretation":"Requested versus recorded events; does not establish why events were omitted. Scrape job start minus run creation measures observed dispatch/concurrency/runner wait together; run-start metadata alone does not measure that wait."
     }
     metrics["classification_age_basis"]="Pending age is canonical first_seen_at, not time entering pending status; pending_since is not persisted. Claim age uses the actual claim timestamp."
+    metrics["detail_age_basis"]="Unattempted detail age is first_observed_at for a due pending/retryable task with attempt_count=0; it is not time entering ready status."
     alerts=[]
     for key,limit in (("covered_through_age_seconds",36*3600),("classification_pending_age_seconds",24*3600),
-                      ("classification_claim_age_seconds",30*60),("publication_age_seconds",24*3600)):
+                       ("classification_claim_age_seconds",30*60),("publication_age_seconds",24*3600),
+                       ("oldest_unattempted_detail_age_seconds",24*3600)):
         if metrics[key] is not None and metrics[key]>limit:
             alerts.append(f"{key}={round(metrics[key])} exceeds {limit}")
     if nominal and len(scheduled)<nominal*.8:
@@ -69,6 +83,13 @@ def assess(diagnostic, runs, *, now):
         alerts.append(f"LinkedIn shared cooldown active until {policy['cooldown_until']}; work remains durably deferred")
     if policy.get("circuit_state")=="open":
         alerts.append("LinkedIn challenge circuit open; investigate retained denial evidence")
+    if (diagnostic.get("actionable_tasks", 0) > 0
+            and metrics["last_source_request_age_seconds"] is not None
+            and metrics["last_source_request_age_seconds"] > 2*3600):
+        alerts.append("Ready LinkedIn work has no persisted source request for more than 2 hours; inspect dispatch/controller liveness")
+    if (diagnostic.get("search_status") == "running" and not diagnostic.get("covered_through_at")
+            and (metrics["oldest_unattempted_detail_age_seconds"] or 0) > 24*3600):
+        alerts.append("Running discovery has no sealed coverage frontier and overdue unattempted details; inspect search-before-detail starvation")
     return metrics,alerts
 
 
@@ -79,6 +100,7 @@ def main():
     credential=expiry_status(os.environ.get("JOB_DATA_API_TOKEN",""))
     db=create_data_client(config)
     diagnostic=db.rpc("linkedin_publication_diagnostics",{"p_cycle_id":None}).execute().data
+    diagnostic.update(unattempted_queue_health(db, now=datetime.now(timezone.utc)))
     repo=os.getenv("GITHUB_REPOSITORY","zeroluck/job-scraper")
     runs=json.loads(subprocess.check_output(["gh","run","list","--repo",repo,
         "--workflow","scrape_jobs.yml","--limit","1000","--json","databaseId,event,createdAt,startedAt,status,conclusion,headSha"],text=True))

@@ -1,0 +1,59 @@
+name: Independent LinkedIn progress watchdog
+
+on:
+  schedule:
+    - cron: '41 */4 * * *'
+  workflow_dispatch:
+
+# Read-only health must not queue behind the long-running writer pipeline.
+concurrency:
+  group: linkedin-read-only-health
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      JOB_DATA_API_URL: https://pgsql.jdb.l.cd
+      JOB_DATA_API_TOKEN: ${{ secrets.JOB_DATA_API_TOKEN }}
+      JOB_STORAGE_BACKEND: supabase
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install python-dotenv supabase certifi
+      - uses: ./.github/actions/configure-data-api
+      - name: Measure source progress and credential lifetime
+        id: health
+        run: python scripts/linkedin_health.py
+      - name: Report stalled work or a broken health check
+        if: ${{ always() }}
+        env:
+          HEALTH_OUTCOME: ${{ steps.health.outcome }}
+          HEALTH_ALERTS: ${{ steps.health.outputs.alerts }}
+        run: |
+          if [ "$HEALTH_OUTCOME" != success ]; then
+            HEALTH_ALERTS="Independent health check failed; inspect API authorization, credential lifetime and GitHub connectivity."
+          fi
+          if [ -z "$HEALTH_ALERTS" ]; then
+            exit 0
+          fi
+          gh label create pipeline-gate --repo "$GITHUB_REPOSITORY" \
+            --description "Strict publication stalled; ingestion health reported separately" \
+            --color B60205 2>/dev/null || true
+          ISSUE=$(gh issue list --repo "$GITHUB_REPOSITORY" --label pipeline-gate --state open --json number --jq '.[0].number // empty')
+          BODY="Independent read-only health: $HEALTH_ALERTS Run: https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if [ -n "$ISSUE" ]; then
+            gh issue comment --repo "$GITHUB_REPOSITORY" "$ISSUE" --body "$BODY"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --label pipeline-gate \
+              --title "LinkedIn progress watchdog requires attention" --body "$BODY"
+          fi

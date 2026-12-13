@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 import json
+import subprocess
 from types import SimpleNamespace
 
 from scripts.recover_linkedin_cohort import decision, RecoveryBlocked
@@ -84,3 +85,108 @@ def test_failed_workflow_is_read_back_then_stops_without_a_second_dispatch(monke
     assert len(states)==2 and dispatches==[1]
     assert record["status"]=="blocked" and record["source_runs"]==1
     assert not (tmp_path/"controller.lock").exists()
+
+
+def test_transient_github_reads_retry_without_persisting_sensitive_stderr(monkeypatch):
+    results = iter([
+        SimpleNamespace(returncode=1, stderr="HTTP 502 secret-token-value", stdout=""),
+        SimpleNamespace(returncode=0, stderr="", stdout='{"status":"completed"}'),
+    ])
+    sleeps = []
+    monkeypatch.setattr(recovery.subprocess, "run", lambda *a, **k: next(results))
+    monkeypatch.setattr(recovery.time, "sleep", sleeps.append)
+    assert json.loads(recovery.gh("run", "view", "123"))["status"] == "completed"
+    assert sleeps == [2]
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_uncertain_dispatch_is_never_retried(monkeypatch, timeout):
+    calls = []
+    def invoke(*args, **kwargs):
+        calls.append(args)
+        if timeout:
+            raise subprocess.TimeoutExpired("gh", 60)
+        return SimpleNamespace(returncode=1, stderr="HTTP 502 secret-token-value", stdout="")
+    monkeypatch.setattr(recovery.subprocess, "run", invoke)
+    with pytest.raises(RecoveryBlocked) as failure:
+        recovery.gh("workflow", "run", "scrape_jobs.yml")
+    assert len(calls) == 1 and "secret-token-value" not in str(failure.value)
+
+
+def test_read_retry_ceiling_and_permanent_auth_failure(monkeypatch):
+    calls = []
+    def invoke(*args, **kwargs):
+        calls.append(args)
+        return SimpleNamespace(returncode=1, stderr="HTTP 503 bearer-secret", stdout="")
+    monkeypatch.setattr(recovery.subprocess, "run", invoke)
+    monkeypatch.setattr(recovery.time, "sleep", lambda _: None)
+    with pytest.raises(RecoveryBlocked, match="run view"):
+        recovery.gh("run", "view", "123")
+    assert len(calls) == 3
+    calls.clear()
+    monkeypatch.setattr(recovery.subprocess, "run", lambda *a, **k: calls.append(1) or SimpleNamespace(
+        returncode=1, stderr="HTTP 401 bearer-secret", stdout=""))
+    with pytest.raises(RecoveryBlocked) as failure:
+        recovery.gh("run", "view", "123")
+    assert len(calls) == 1 and "bearer-secret" not in str(failure.value)
+
+
+def resume_fixture(tmp_path):
+    args = SimpleNamespace(evidence_dir=str(tmp_path), dry_run=False, resume=True,
+        hours=24, max_runs=32, cycle_id=70, sequence=70, configuration_revision=10,
+        ref="reviewed", sha="a"*40)
+    record = {key: getattr(args, key) for key in (
+        "cycle_id", "sequence", "configuration_revision", "ref", "sha", "max_runs")}
+    record.update(source_runs=1, classification_runs=0, runs=[], no_progress=0,
+        deadline_at=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat(),
+        active_run_id="123", dispatch_pending={"action":"source", "index":1}, status="blocked")
+    (tmp_path/"status.json").write_text(json.dumps(record))
+    (tmp_path/"001-before.json").write_text(json.dumps(state()))
+    return args, record
+
+
+def test_resume_reconciles_active_run_without_duplicate_dispatch_or_extended_authority(monkeypatch, tmp_path):
+    args, original = resume_fixture(tmp_path)
+    after = state()
+    after["eligible_total"] = 0
+    after["diagnostic"].update(actionable_tasks=0, requirement_count=0)
+    after["selected"] = None
+    monkeypatch.setattr(recovery, "busy", lambda: False)
+    monkeypatch.setattr(recovery, "native_state", lambda _: after)
+    monkeypatch.setattr(recovery, "dispatch", lambda *a: pytest.fail("duplicate dispatch"))
+    reconciled = []
+    monkeypatch.setattr(recovery, "wait_run", lambda run_id, *a, **k:
+        reconciled.append(run_id) or {"status":"completed", "conclusion":"success"})
+    assert recovery.run(args) is None
+    record = json.loads((tmp_path/"status.json").read_text())
+    assert reconciled == ["123"] and len(record["runs"]) == 1
+    assert record["source_runs"] == 1 and "active_run_id" not in record
+    assert record["deadline_at"] == original["deadline_at"]
+    assert record["status"] == "discovered_cohort_complete_publication_contract_unchanged"
+
+
+@pytest.mark.parametrize("change", ["identity", "uncertain", "expired", "overwrite", "failed_run"])
+def test_resume_refuses_changed_or_uncertain_authority_without_dispatch(monkeypatch, tmp_path, change):
+    args, record = resume_fixture(tmp_path)
+    if change == "identity": args.cycle_id = 71
+    if change == "uncertain": record.pop("active_run_id")
+    if change == "expired": record["deadline_at"] = (datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat()
+    if change == "overwrite": args.resume = False
+    if change == "failed_run":
+        record.pop("active_run_id")
+        record.pop("dispatch_pending")
+        record["runs"] = [{"conclusion":"failure"}]
+    original = json.dumps(record)
+    (tmp_path/"status.json").write_text(original)
+    monkeypatch.setattr(recovery, "dispatch", lambda *a: pytest.fail("unsafe dispatch"))
+    monkeypatch.setattr(recovery, "wait_run", lambda *a, **k: pytest.fail("expired polling"))
+    if change == "expired":
+        assert recovery.run(args) is None
+        result = json.loads((tmp_path/"status.json").read_text())
+        assert result["deadline_at"] == record["deadline_at"]
+        assert result["active_run_id"] == "123"
+        assert result["status"] == "bounded_recovery_time_window_finished"
+    else:
+        with pytest.raises(RecoveryBlocked):
+            recovery.run(args)
+        assert (tmp_path/"status.json").read_text() == original

@@ -81,10 +81,32 @@ SELECT json_build_object('at',clock_timestamp(),
 
 
 def gh(*args):
-    result = subprocess.run(["gh", *args], text=True, capture_output=True, timeout=60)
-    if result.returncode:
-        raise RecoveryBlocked(f"GitHub operation failed (exit {result.returncode}); inspect the last recorded operation before retrying")
-    return result.stdout
+    # Only these GET operations are replay-safe. In particular, never retry a
+    # dispatch whose response may have been lost after GitHub accepted it.
+    read_only = args[:2] in {("run", "list"), ("run", "view")} or (
+        args[0] == "api" and len(args) == 2
+    )
+    operation = " ".join(args[:2]) if args[0] != "api" else "api GET"
+    for attempt in range(3 if read_only else 1):
+        try:
+            result = subprocess.run(["gh", *args], text=True, capture_output=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            reason = "timeout"
+            transient = True
+        else:
+            if result.returncode == 0:
+                return result.stdout
+            # Classify, rather than persist arbitrary stderr containing tokens,
+            # URLs, headers or request data.
+            transient = bool(re.search(
+                r"HTTP (?:429|5\d\d)|timed? out|timeout|connection reset|unexpected EOF|"
+                r"temporary failure|could not resolve|network is unreachable|secondary rate limit",
+                result.stderr, re.IGNORECASE,
+            ))
+            reason = "transient transport/rate-limit error" if transient else f"exit {result.returncode}"
+        if not read_only or not transient or attempt == 2:
+            raise RecoveryBlocked(f"GitHub {operation} failed ({reason}); existing run identity retained; reconcile before dispatch")
+        time.sleep((2, 5)[attempt])
 
 
 def busy():
@@ -142,41 +164,80 @@ def run(args):
         action, seconds = decision(state, args.cycle_id, args.sequence, args.configuration_revision, datetime.now(timezone.utc))
         print(json.dumps({"action": action, "wait_seconds": seconds, "state": state}, indent=2))
         return
+    previous = None
+    if getattr(args, "resume", False):
+        previous = json.loads((folder / "status.json").read_text())
+        for key in ("cycle_id", "sequence", "configuration_revision", "ref", "sha", "max_runs"):
+            if previous.get(key) != getattr(args, key):
+                raise RecoveryBlocked(f"resume {key} changed or missing")
+        if not previous.get("deadline_at"):
+            raise RecoveryBlocked("legacy record lacks a durable deadline; reconcile manually")
+        if previous.get("dispatch_pending") and not previous.get("active_run_id"):
+            raise RecoveryBlocked("dispatch identity uncertain; reconcile manually, never redispatch")
+        if previous.get("no_progress", 0) >= 3 or (
+            previous["runs"] and previous["runs"][-1]["conclusion"] != "success"
+            and not previous.get("active_run_id")
+        ):
+            raise RecoveryBlocked("previous workflow/progress failure requires review; no automatic resume")
+        # Validate before taking the lock or touching an existing receipt.
+        datetime.fromisoformat(previous["deadline_at"])
+    elif (folder / "status.json").exists():
+        raise RecoveryBlocked("evidence directory already has a controller record; use --resume")
     lock = folder / "controller.lock"
+    if getattr(args, "resume", False) and lock.exists():
+        try:
+            os.kill(int(lock.read_text()), 0)
+        except ProcessLookupError:
+            lock.unlink()
+        else:
+            raise RecoveryBlocked("controller lock has a live owner; no second controller")
     with lock.open("x") as handle:
         handle.write(str(os.getpid()))
     record = {"pid": os.getpid(), "started_at": datetime.now(timezone.utc).isoformat(),
-              "cycle_id": args.cycle_id, "sequence": args.sequence, "ref": args.ref,
-              "sha": args.sha, "source_runs": 0, "classification_runs": 0, "runs": [], "status": "running"}
-    deadline = datetime.now(timezone.utc) + timedelta(hours=args.hours)
-    no_progress = 0
+               "cycle_id": args.cycle_id, "sequence": args.sequence, "ref": args.ref,
+               "sha": args.sha, "configuration_revision": args.configuration_revision,
+               "source_runs": 0, "classification_runs": 0, "runs": [], "status": "running",
+               "deadline_at": (datetime.now(timezone.utc) + timedelta(hours=args.hours)).isoformat(),
+               "max_runs": args.max_runs, "no_progress": 0}
     try:
+        if previous is not None:
+            record = previous
+            record.update(pid=os.getpid(), status="running")
+        deadline = datetime.fromisoformat(record["deadline_at"])
         while datetime.now(timezone.utc) < deadline:
             save(folder / "status.json", record)
-            if busy():
-                time.sleep(60)
-                continue
-            state = native_state(args.cycle_id)
-            record["latest_state"] = state
-            action, seconds = decision(state, args.cycle_id, args.sequence, args.configuration_revision, datetime.now(timezone.utc))
-            record["next_action"] = action
-            if action == "complete":
-                record["status"] = "discovered_cohort_complete_publication_contract_unchanged"
-                return
-            if action == "wait":
-                time.sleep(max(1, seconds))
-                continue
-            counter = "source_runs" if action == "source" else "classification_runs"
-            if record[counter] >= args.max_runs:
-                raise RecoveryBlocked(f"bounded {counter} ceiling reached")
-            index = len(record["runs"]) + 1
-            save(folder / f"{index:03d}-before.json", state)
-            record["last_operation"] = f"dispatch_{action}"
-            save(folder / "status.json", record)
-            run_id = dispatch(action, args)
-            record[counter] += 1
-            record["active_run_id"] = run_id
-            save(folder / "status.json", record)
+            if record.get("active_run_id"):
+                # Reconcile our own worker before busy(), which includes it.
+                run_id = record["active_run_id"]
+                action = record["dispatch_pending"]["action"]
+                index = record["dispatch_pending"]["index"]
+                state = json.loads((folder / f"{index:03d}-before.json").read_text())
+            else:
+                if busy():
+                    time.sleep(60)
+                    continue
+                state = native_state(args.cycle_id)
+                record["latest_state"] = state
+                action, seconds = decision(state, args.cycle_id, args.sequence, args.configuration_revision, datetime.now(timezone.utc))
+                record["next_action"] = action
+                if action == "complete":
+                    record["status"] = "discovered_cohort_complete_publication_contract_unchanged"
+                    return
+                if action == "wait":
+                    time.sleep(max(1, seconds))
+                    continue
+                counter = "source_runs" if action == "source" else "classification_runs"
+                if record[counter] >= args.max_runs:
+                    raise RecoveryBlocked(f"bounded {counter} ceiling reached")
+                index = len(record["runs"]) + 1
+                save(folder / f"{index:03d}-before.json", state)
+                record["last_operation"] = f"dispatch_{action}"
+                record["dispatch_pending"] = {"action": action, "index": index}
+                save(folder / "status.json", record)
+                run_id = dispatch(action, args)
+                record[counter] += 1
+                record["active_run_id"] = run_id
+                save(folder / "status.json", record)
             def heartbeat(view):
                 record["workflow_status"] = view
                 save(folder / "status.json", record)
@@ -186,16 +247,19 @@ def run(args):
             record["runs"].append({"action": action, "run_id": run_id, **result})
             record["latest_state"] = after
             record.pop("active_run_id", None)
+            record.pop("dispatch_pending", None)
+            record["last_operation"] = "workflow_reconciled"
             save(folder / "status.json", record)
             if result["conclusion"] != "success":
                 raise RecoveryBlocked(f"workflow {run_id} failed; persisted readback retained; no blind retry")
             if action == "source":
                 progressed=(after["page_count"]>state["page_count"] or after["diagnostic"]["requirement_count"]<state["diagnostic"]["requirement_count"])
-                no_progress = 0 if progressed else no_progress+1
-                if no_progress >= 3:
+                record["no_progress"] = 0 if progressed else record["no_progress"]+1
+                if record["no_progress"] >= 3:
                     raise RecoveryBlocked("three source invocations without cohort progress")
             elif after["diagnostic"]["classification"]["pending"] >= state["diagnostic"]["classification"]["pending"]:
                 raise RecoveryBlocked("classification invocation did not drain pending work")
+            save(folder / "status.json", record)
         record["status"] = "bounded_recovery_time_window_finished"
     except BaseException as error:
         record["status"] = "stopped" if isinstance(error, KeyboardInterrupt) else "blocked"
@@ -220,13 +284,14 @@ def main():
     parser.add_argument("--hours", type=int, default=24)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--background", action="store_true")
+    parser.add_argument("--resume", action="store_true", help="Reconcile a recorded controller without extending its deadline or budgets")
     args = parser.parse_args()
     if min(args.cycle_id, args.sequence, args.configuration_revision) < 1 or not 1 <= args.max_runs <= 32 or not 1 <= args.hours <= 24 or not re.fullmatch(r"[a-f0-9]{40}", args.sha):
         parser.error("invalid identity or bounded recovery limits")
     if args.background:
         folder = Path(args.evidence_dir).resolve()
         folder.mkdir(parents=True, exist_ok=True)
-        if (folder / "controller.lock").exists():
+        if (folder / "controller.lock").exists() and not args.resume:
             raise SystemExit("Recovery controller lock exists; inspect its owner before starting another")
         with (folder / "controller.log").open("a") as log:
             process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()),
