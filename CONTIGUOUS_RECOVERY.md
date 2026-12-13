@@ -111,3 +111,66 @@ up / gap-free**, including the actual remaining intervals. The GitHub App remain
 an owner-access gate: both available CLI and browser sessions are `thomasmaerz`,
 which has push access but not repository administration. Owner `zeroluck` must
 register/install the private App before always-on dispatch/renewal can be activated.
+
+## Live follow-up — December13,19:57 UTC
+
+The delayed continuation was refreshed rather than replaying the old73 controller:
+
+- Capture run `49065840706` succeeded and created **74/74**, revision10. Actual
+  read-only runner qualification `49154412398` re-read all13 persisted scopes:
+  earliest `2026-12-04T23:39:44.974991Z`, latest
+  `2026-12-13T04:39:44.974991Z`, no expired/truncated slice in any scope. These
+  windows contain the prior December5 frontier. Search is still running;28 pages
+  were committed as of19:38UTC. This is real contiguous manifest admission, not
+  completed coverage or inventory recovery.
+- The capture and following scheduled run each applied/classified3 details while
+  search remained incomplete. The logs prove oldest tasks184280/184281 and then
+  184282/184283 were serviced, alongside newest work. The starvation/fairness fix
+  is live. Before that, original73 drainage applied38 fixed-cohort tasks across
+  three successful source invocations; its queue declined1,011→973.
+- New search work subsequently grew the global queue to1,062 tasks /1,687
+  requirements. The classifier was settled and leases zero at19:38UTC. Workable
+  net catch-up is **not** established; a falling fixed cohort is not a falling
+  global backlog. Generation71 and78 expired historical debt rows are unchanged.
+- The API is reachable from GitHub runners. Local administrative SSH to Proxmox
+  timed out on refresh. No database administrative changes were attempted through
+  another authority. Read-only recovery state now works through signed SDK GETs,
+  including all scopes, due/future eligibility and exact identity/revision checks;
+  it does not require a copied database credential or general SSH key.
+- A GitHub-hosted bounded supervisor uses its built-in short-lived `GITHUB_TOKEN`
+  with Actions write and Contents read. This removes the App/owner dependency for
+  the **bounded dispatcher**, not for production database-token renewal. It has a
+  five-hour deadline,10source/10classifier invocation ceilings and50physical
+  requests per source invocation. It serializes workers through the existing
+  pipeline group, excludes itself from busy checks, re-reads state after each
+  worker, and stops on a changed cycle/release, failed worker or three no-progress
+  invocations. It is a manual bounded run, not installed perpetual scheduling.
+- Supervisor `49154737110`, pinned to
+  `0c6986451dd8190382a5f84a517f6b88174cc21a` /
+  `fix/linkedin-contiguous-capture-20261213`, successfully dispatched/reconciled
+  worker `49154785730`. Its next worker is `49156424157`. Keep that remote branch
+  unchanged while the supervisor runs. The controller launch is around19:41UTC;
+  its exact deadline/counters are retained in its final30-day evidence artifact.
+- Search runtime is now6minutes within the unchanged32-minute total envelope,
+  reserving the rest for committed detail work. Actual worker `49154785730`
+  completed successfully but **made zero task applications or search progress**:
+  three search429s and one detail429 led to persisted exponential cooldowns and
+  an exact-lease release. The queue stayed1,062. Neither more worker availability
+  nor the larger detail time allocation establishes source capacity under denial.
+-243 focused tests pass after the direct-CLI import regression was added;
+  actionlint passes. Qualification found/fixed GET-null bigint encoding and the
+  direct CLI import path before a supervisor worker was dispatched. The first
+  supervisor test also rejected a mismatched input SHA before dispatch. These
+  failures are retained as failed qualifications, not reported as successful runs.
+- An additional capacity-count experiment on an isolated qualification branch
+  received no usable exact-count metadata on either HEAD or limited GET. That
+  unqualified addition was removed; it was never deployed to main or the active
+  supervisor. Use retained native fixed-cohort receipts and real worker apply
+  receipts for rate claims, rather than substituting missing count metadata.
+
+User correction about dual CLI accounts was checked directly: `gh auth status
+--json hosts` lists only `thomasmaerz`; `gh auth switch --hostname github.com
+--user zeroluck` returns `not logged in to github.com account zeroluck`. No owner
+App was registered. A different authenticated CLI configuration would need its
+explicit config path, or the owner must authenticate/install the App. No private
+credential file was searched or printed.
