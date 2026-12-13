@@ -123,6 +123,23 @@ def test_detail_drain_delegates_atomic_task_application(monkeypatch):
     assert transitions == []
 
 
+def test_actual_short_physical_budget_still_services_oldest_backlog(monkeypatch):
+    modes=[]
+    def claim(*args,**kwargs):
+        modes.append(kwargs['order_mode'])
+        return [{'id':len(modes),'source_job_id':str(len(modes)),
+                 'lease_token':f'lease-{len(modes)}','first_ingestion_run_id':'run'}]
+    monkeypatch.setattr(linkedin_discovery.supabase_utils,'claim_linkedin_discovery_tasks',claim)
+    monkeypatch.setattr(linkedin_discovery.supabase_utils,'heartbeat_linkedin_discovery_task',lambda *a:None)
+    def fetch(source,**kwargs):
+        kwargs['physical_attempts'][0]+=1
+        return ({'job_id':source},{})
+    result=linkedin_discovery._drain_tasks(73,300,user_agent='ua',detail_fetch=fetch,
+        save_details=lambda task,*a:task['source_job_id'],physical_limit=8)
+    assert len(result)==8
+    assert modes==['newest','oldest','oldest','oldest','oldest','newest','oldest','oldest']
+
+
 def test_cooldown_wait_yields_before_live_task_lease_expires(monkeypatch):
     task={"id":7,"source_job_id":"source-1","lease_token":"lease",
           "lease_expires_at":(datetime.now(timezone.utc)+timedelta(seconds=120)).isoformat()}

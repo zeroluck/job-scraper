@@ -590,21 +590,25 @@ def _drain_tasks(
     saved: list[str] = []
     gate = DurableLinkedInRequestGate("adaptive-detail")
     remaining = limit
-    newest_remaining = min(limit, 1 + math.ceil(max(0, limit - 1) * 0.2))
+    claimed = 0
+    newest_available = True
     physical_attempts = [0]
     while remaining > 0:
         if deadline is not None and time.monotonic() + config.REQUEST_TIMEOUT >= deadline:
             return DetailDrainResult(saved, outcome="budget_deferred")
         if physical_limit is not None and physical_attempts[0] >= physical_limit:
             return DetailDrainResult(saved, outcome="budget_deferred")
-        order_mode = "newest" if newest_remaining > 0 else "oldest"
+        # Interleave against actual work, not the nominal 300-task ceiling.
+        # A 50-request/runtime-bounded run must not spend all its claims on the
+        # first 61 newest tasks while the oldest blocking cohort never runs.
+        order_mode = "newest" if newest_available and claimed % 5 == 0 else "oldest"
         claim_limit = 1
         tasks = supabase_utils.claim_linkedin_discovery_tasks(
             worker_id, limit=claim_limit, order_mode=order_mode
         )
         if not tasks:
             if order_mode == "newest":
-                newest_remaining = 0
+                newest_available = False
                 continue
             break
         for task in tasks:
@@ -721,8 +725,7 @@ def _drain_tasks(
                 if physical_limit is not None and physical_attempts[0] >= physical_limit:
                     return DetailDrainResult(saved, outcome="budget_deferred")
         remaining -= len(tasks)
-        if order_mode == "newest":
-            newest_remaining = max(0, newest_remaining - len(tasks))
+        claimed += len(tasks)
         if len(tasks) < claim_limit and order_mode == "oldest":
             break
     return DetailDrainResult(saved)
@@ -773,8 +776,18 @@ def run_discovery(
         partial=partial,
         scope_keys=requested_scope_keys if partial else None,
     )
+    capture = require_contiguous_capture(resumable, requested_scope_keys, options, partial=partial)
+    if capture:
+        # Explicit current-coverage capture may run while a sealed predecessor's
+        # details drain. The global leased detail queue stays deduplicated.
+        resumable = None
     require_detail_only_cycle(resumable, options, partial=partial)
-    invocation_source_limit = require_bounded_resume(resumable, options, partial=partial)
+    invocation_source_limit = 50 if capture else require_bounded_resume(resumable, options, partial=partial)
+    if os.getenv("LINKEDIN_CONTIGUOUS_RECOVERY_CAP_HOURS") is not None:
+        if (os.getenv("LINKEDIN_CONTIGUOUS_RECOVERY_CAP_HOURS") != "336"
+                or os.getenv("LINKEDIN_HISTORY_RECOVERY") or partial):
+            raise DiscoveryError("invalid contiguous recovery cap override")
+        options["recovery_cap"] = 336
     if (resumable and not partial and not os.getenv("LINKEDIN_DETAIL_ONLY_CYCLE_ID")
             and not os.getenv("LINKEDIN_HISTORY_RECOVERY")):
         import recovery_resume
@@ -808,7 +821,10 @@ def run_discovery(
         ]
     else:
         manifests = _scope_manifest(configuration, executions, options)
-        if options["attempts"] < len(manifests) * options["minimum"]:
+        require_contiguous_manifest(manifests)
+        # Explicit capture funds one resumable invocation, not every scope's
+        # logical minimum in one process. Sealing still requires real exhaustion.
+        if not capture and options["attempts"] < len(manifests) * options["minimum"]:
             raise DiscoveryError(
                 "max_source_http_attempts_per_run cannot fund every required minimum page"
             )
@@ -1004,7 +1020,25 @@ def run_discovery(
     if not coverage_complete:
         export_execution(cycle_id, sequence, outcome)
         if outcome == "budget_deferred" or search_deferred:
-            return DiscoveryResult(cycle_id, sequence, (), False, outcome)
+            # Search has its own runtime allocation. Use the remaining detail
+            # allocation for already committed work instead of starving it until
+            # every scope seals. A shared physical cap still covers both phases.
+            try:
+                saved = _drain_tasks(
+                    cycle_id, options["detail"], user_agent=user_agent,
+                    detail_fetch=detail_fetch, save_details=save_details,
+                    physical_limit=(min(options["detail_attempts"], max(0, invocation_source_limit - physical_attempts[0]))
+                                    if invocation_source_limit is not None else options["detail_attempts"]),
+                    deadline=detail_deadline,
+                )
+            except Exception as exc:
+                export_execution(cycle_id, sequence, "challenged" if isinstance(exc, LinkedInCircuitOpen) else "failed")
+                raise
+            if getattr(saved, "outcome", "completed") in {"rate_limited", "challenged", "failed"}:
+                outcome = saved.outcome
+            export_execution(cycle_id, sequence, outcome)
+            return DiscoveryResult(cycle_id, sequence, tuple(saved), False, outcome,
+                                   getattr(saved, "source_failure", False))
         raise LinkedInDiscoveryInterrupted(
             f"LinkedIn discovery interrupted; cycle_id={cycle_id} remains resumable; "
             f"reason={interruption_reason}"
@@ -1056,3 +1090,44 @@ def require_bounded_resume(cycle, options, *, partial):
     options["attempts"]=min(options["attempts"],cap)
     options["detail_attempts"]=min(options["detail_attempts"],cap)
     return cap
+
+
+def require_contiguous_manifest(scopes):
+    """Never create a normal no-gap cycle that declares dropped source time."""
+    required = os.getenv("LINKEDIN_REQUIRE_CONTIGUOUS_COVERAGE")
+    if required is None:
+        return
+    if required != "true":
+        raise DiscoveryError("invalid LINKEDIN_REQUIRE_CONTIGUOUS_COVERAGE; expected true")
+    for scope in scopes:
+        if any(scope.get(f"{prefix}_{bound}_at") is not None
+               for prefix in ("expired_window", "truncated_window")
+               for bound in ("earliest", "latest")):
+            raise DiscoveryError(
+                "contiguous coverage preflight rejected a dropped source interval; "
+                "qualified full-window recovery is required before creating another cycle"
+            )
+
+
+def require_contiguous_capture(cycle, scope_keys, options, *, partial):
+    """One explicit successor search, never a selector override on a running cycle."""
+    identity = (os.getenv("LINKEDIN_CAPTURE_AFTER_CYCLE_ID"),
+                os.getenv("LINKEDIN_CAPTURE_AFTER_SEQUENCE"))
+    if not any(identity):
+        return False
+    if (not all(v and v.isascii() and v.isdecimal() and int(v)>0 for v in identity)
+            or partial or not cycle or cycle.get("search_status") != "sealed"
+            or (cycle.get("cycle_id"), cycle.get("discovery_sequence")) != tuple(map(int,identity))
+            or len(scope_keys) != 13 or len(set(scope_keys)) != 13
+            or {s["scope_key"] for s in cycle.get("scopes", [])} != set(scope_keys)
+            or any(s.get("status") != "complete" for s in cycle["scopes"])
+            or os.getenv("LINKEDIN_REQUIRE_CONTIGUOUS_COVERAGE") != "true"
+            or os.getenv("LINKEDIN_CONTIGUOUS_RECOVERY_CAP_HOURS") != "336"
+            or os.getenv("LINKEDIN_SOURCE_HTTP_LIMIT") not in {None, "", "50"}
+            or any(os.getenv(name) for name in (
+                "LINKEDIN_RESUME_CYCLE_ID", "LINKEDIN_RESUME_SEQUENCE",
+                "LINKEDIN_DETAIL_ONLY_CYCLE_ID", "LINKEDIN_HISTORY_RECOVERY"))):
+        raise DiscoveryError("contiguous capture requires exact sealed predecessor and all 13 original scopes")
+    options["attempts"] = min(options["attempts"], 50)
+    options["detail_attempts"] = min(options["detail_attempts"], 50)
+    return True

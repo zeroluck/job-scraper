@@ -36,6 +36,14 @@ on:
         default: '800'
         type: choice
         options: ['50', '800']
+      capture_after_cycle_id:
+        description: "Explicit successor coverage capture after this sealed cycle; preserves its outstanding details"
+        required: false
+        type: string
+      capture_after_sequence:
+        description: "Exact sealed predecessor sequence; requires all 13 original scopes"
+        required: false
+        type: string
 
 concurrency:
   group: linkedin-freehire-pipeline
@@ -101,6 +109,10 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           SCRAPE_ARCHETYPE: ${{ inputs.archetype || '' }}
           LINKEDIN_DISCOVERY_MODE: adaptive_queue
+          LINKEDIN_REQUIRE_CONTIGUOUS_COVERAGE: "true"
+          LINKEDIN_CONTIGUOUS_RECOVERY_CAP_HOURS: "336"
+          LINKEDIN_CAPTURE_AFTER_CYCLE_ID: ${{ inputs.capture_after_cycle_id || '' }}
+          LINKEDIN_CAPTURE_AFTER_SEQUENCE: ${{ inputs.capture_after_sequence || '' }}
           LINKEDIN_RESUME_CYCLE_ID: ${{ inputs.resume_cycle_id || '' }}
           LINKEDIN_RESUME_SEQUENCE: ${{ inputs.resume_sequence || '' }}
           LINKEDIN_SOURCE_HTTP_LIMIT: ${{ ((inputs.resume_cycle_id != '' && inputs.resume_cycle_id != null) || inputs.source_attempt_limit == '50') && inputs.source_attempt_limit || '' }}
