@@ -51,8 +51,8 @@ overlap. No debt or source loss is accepted by this change.
 
 ## Qualification
 
-144 focused discovery/budget/retry/fairness/guard/controller/health/capacity tests
-passed, with actionlint and diff checks. Real identity-guarded native revision10
+240 focused discovery/budget/retry/fairness/guard/controller/health/capacity/history/
+orchestration tests passed, with actionlint and diff checks. Real identity-guarded native revision10
 configuration and contiguous-page proofs were captured read-only. An offline run
 of the actual manifest builder rejected the168-hour dropped slice and accepted all
 13 full336-hour manifests, each beginning no later than the December5 frontier.
@@ -63,9 +63,11 @@ This is preflight qualification, not a live completed capture or inventory proof
 ## Bounded operational sequence
 
 First stop/reconcile the local exact-cycle controller and let its active worker
-finish; do not cancel a leased worker to start another. Verify no active/queued
-writer workflows, zero leases, settled classification, revision10 and exact
-sealed predecessor73/73 immediately before the first capture. Other user-owned
+finish; do not cancel a leased worker to start another. Capture execution itself
+re-reads the read-only diagnostic and rejects active leases, unsettled classification,
+an open circuit or a changed/unsealed predecessor before any new cycle creation.
+Verify revision10 and exact sealed predecessor73/73 before the first capture. A
+dispatched workflow can queue under the existing writer concurrency group. Other user-owned
 experiments use the same workflow concurrency group and must be respected.
 
 Using a reviewed immutable release reference containing this change:

@@ -778,6 +778,10 @@ def run_discovery(
     )
     capture = require_contiguous_capture(resumable, requested_scope_keys, options, partial=partial)
     if capture:
+        diagnostic = supabase_utils.supabase.rpc(
+            "linkedin_publication_diagnostics", {"p_cycle_id": resumable["cycle_id"]}
+        ).execute().data
+        require_capture_idle(diagnostic, resumable["cycle_id"])
         # Explicit current-coverage capture may run while a sealed predecessor's
         # details drain. The global leased detail queue stays deduplicated.
         resumable = None
@@ -1131,3 +1135,14 @@ def require_contiguous_capture(cycle, scope_keys, options, *, partial):
     options["attempts"] = min(options["attempts"], 50)
     options["detail_attempts"] = min(options["detail_attempts"], 50)
     return True
+
+
+def require_capture_idle(diagnostic, predecessor_id):
+    """Re-read execution-time readiness after writer workflow serialization."""
+    if (not isinstance(diagnostic, dict) or diagnostic.get("requested_cycle_id") != predecessor_id
+            or diagnostic.get("search_status") != "sealed"
+            or type(diagnostic.get("leased_tasks")) is not int or diagnostic["leased_tasks"] != 0
+            or diagnostic.get("source_policy", {}).get("circuit_state") != "closed"
+            or any(type(diagnostic.get("classification", {}).get(key)) is not int
+                   or diagnostic["classification"][key] != 0 for key in ("pending", "processing", "failed"))):
+        raise DiscoveryError("contiguous capture requires idle leases, settled classification and the same sealed predecessor")

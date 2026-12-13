@@ -185,6 +185,10 @@ def test_successor_capture_contains_stale_frontier_and_retains_combined_budget(m
         'LINKEDIN_SOURCE_HTTP_LIMIT':'50'}.items():
         monkeypatch.setenv(name,value)
     monkeypatch.setattr(discovery.supabase_utils,'get_resumable_linkedin_discovery_cycle',lambda **kw:predecessor)
+    monkeypatch.setattr(discovery.supabase_utils,'supabase',SimpleNamespace(rpc=lambda *a,**kw:
+        SimpleNamespace(execute=lambda:SimpleNamespace(data={
+            'requested_cycle_id':73,'search_status':'sealed','leased_tasks':0,
+            'classification':{'pending':0,'processing':0,'failed':0},'source_policy':{'circuit_state':'closed'}}))))
     monkeypatch.setattr(discovery.supabase_utils,'prepare_linkedin_discovery_scope_state',lambda *a:{
         'states':{key:{'last_covered_through_at':frontier.isoformat(),
                        'last_operational_success_at':now.isoformat()} for key in keys},'debt':{}})
@@ -214,3 +218,19 @@ def test_successor_capture_contains_stale_frontier_and_retains_combined_budget(m
     assert len(created)==1 and predecessor==original
     assert result.cycle_id==74 and result.advance_watermark is False
     assert result.canonical_job_ids==('canonical',)
+
+
+@pytest.mark.parametrize('damage',['lease','pending','processing','failed','cycle','running','circuit','missing'])
+def test_capture_execution_readback_refuses_live_or_unsettled_predecessor(damage):
+    from linkedin_discovery import require_capture_idle
+    diagnostic={'requested_cycle_id':73,'search_status':'sealed','leased_tasks':0,
+        'classification':{'pending':0,'processing':0,'failed':0},'source_policy':{'circuit_state':'closed'}}
+    require_capture_idle(diagnostic,73)
+    if damage=='lease': diagnostic['leased_tasks']=1
+    elif damage in ('pending','processing','failed'): diagnostic['classification'][damage]=1
+    elif damage=='cycle': diagnostic['requested_cycle_id']=74
+    elif damage=='running': diagnostic['search_status']='running'
+    elif damage=='circuit': diagnostic['source_policy']['circuit_state']='open'
+    else: diagnostic.pop('classification')
+    with pytest.raises(DiscoveryError,match='idle leases'):
+        require_capture_idle(diagnostic,73)
