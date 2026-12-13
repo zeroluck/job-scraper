@@ -212,8 +212,9 @@ def test_api_state_paginates_future_work_without_claims_or_mutating_rpcs(monkeyp
             self.count_only=False
             return self
         def select(self,*a,**kwargs):
-            self.count_only=kwargs.get('head',False)
+            self.count_only=kwargs.get('count')=='exact'
             return self
+        def limit(self,*a): return self
         def in_(self,*a): return self
         def order(self,*a): return self
         def range(self,start,end):

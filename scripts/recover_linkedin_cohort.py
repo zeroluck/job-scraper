@@ -108,7 +108,7 @@ def api_state(cycle_id):
         raise RecoveryBlocked("API selector changed; no dispatch")
     totals = {}
     for name, statuses in (("settled", ["complete", "terminal_unavailable"]), ("total", None)):
-        query = db.table("linkedin_discovery_tasks").select("id", count="exact", head=True)
+        query = db.table("linkedin_discovery_tasks").select("id", count="exact").limit(1)
         if statuses:
             query = query.in_("status", statuses)
         value = query.execute().count
