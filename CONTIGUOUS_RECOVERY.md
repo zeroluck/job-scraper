@@ -174,3 +174,32 @@ User correction about dual CLI accounts was checked directly: `gh auth status
 App was registered. A different authenticated CLI configuration would need its
 explicit config path, or the owner must authenticate/install the App. No private
 credential file was searched or printed.
+
+### Measured subsequent worker —20:31 UTC
+
+The supervisor automatically dispatched and reconciled `49156424157`, then
+dispatched `49160092553` without local SSH or a personal token on the runner.
+The completed worker applied16 tasks to16 distinct canonical IDs (10inserts,
+6updates); classification settled all16 (15classification results and1metadata
+update). It also committed four search pages (six physical search attempts).
+Global unresolved tasks declined1,062→1,056; thus only six of the16 applications
+translated into net queue reduction while search admitted further work. This is
+a net queue balance, not a separate exact census of all task-state transitions;
+requirements declined1,687→1,671. No retained lease/classifier backlog remained
+at the completed workflow readback. Source throttling still checkpointed work.
+
+That worker took33m58s from dispatch to workflow completion:28.26 applications/hour
+and10.60 net queued tasks/hour. Across the first two supervised workers together,
+including the zero-progress invocation and inter-run wait,16applications over
+49m45s gives19.30/hour and a six-task net backlog reduction gives7.24/hour. These
+are short observed rates, not a daily forecast. The historical27.74/hour demand
+reference exceeds that combined settlement rate. A72-hour planning horizon for
+the1,056 remainder would require at least14.67 net tasks/hour while servicing new
+work; this combined sample does not meet it. No sustained catch-up qualification
+or gap-free recovery is claimed. The supervisor continues within its original
+five-hour/ten-source-run envelope and existing source-stop rules.
+
+Completed-workflow evidence is retained locally as `github-run-49156424157.json`,
+alongside the prior zero-progress run and actual API scope-window receipt. No
+task applications are counted as distinct canonical inserts merely because the
+workflow succeeded. Historical debt and immutable publication remain unchanged.
