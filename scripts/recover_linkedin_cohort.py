@@ -103,7 +103,9 @@ def gh(*args):
                 r"temporary failure|could not resolve|network is unreachable|secondary rate limit",
                 result.stderr, re.IGNORECASE,
             ))
-            reason = "transient transport/rate-limit error" if transient else f"exit {result.returncode}"
+            status = re.search(r"HTTP ([1-5]\d\d)", result.stderr)
+            reason = (f"HTTP {status[1]} (exit {result.returncode})" if status
+                      else "transient transport error" if transient else f"exit {result.returncode}")
         if not read_only or not transient or attempt == 2:
             raise RecoveryBlocked(f"GitHub {operation} failed ({reason}); existing run identity retained; reconcile before dispatch")
         time.sleep((2, 5)[attempt])

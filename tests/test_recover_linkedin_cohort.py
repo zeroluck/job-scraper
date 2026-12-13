@@ -129,6 +129,7 @@ def test_read_retry_ceiling_and_permanent_auth_failure(monkeypatch):
     with pytest.raises(RecoveryBlocked) as failure:
         recovery.gh("run", "view", "123")
     assert len(calls) == 1 and "bearer-secret" not in str(failure.value)
+    assert "HTTP 401" in str(failure.value)
 
 
 def resume_fixture(tmp_path):

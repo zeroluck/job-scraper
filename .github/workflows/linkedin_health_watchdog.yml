@@ -29,7 +29,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install python-dotenv supabase certifi
+      - run: pip install python-dotenv==1.2.4 supabase==2.34.1 certifi==2026.11.20
       - uses: ./.github/actions/configure-data-api
       - name: Measure source progress and credential lifetime
         id: health
