@@ -72,6 +72,10 @@ Verified execution results, through `2026-12-13T03:27:32Z`:
   activation needs the approved repository-scoped GitHub App installation/refresh
   identity and functional consumer readback. The current interactive OAuth login
   is not that unattended credential. Existing runner expiry is January4,2027.
+  `GITHUB_APP_OPERATIONS_SETUP.md` contains the owner-specific registration link,
+  minimum permissions, installation scope and consumer activation acceptance.
+  Live repository metadata confirms `zeroluck` owns the repository and the current
+  `thomasmaerz` CLI identity has push access but not repository administration.
 
 ## December5 refresh after idle interval
 
