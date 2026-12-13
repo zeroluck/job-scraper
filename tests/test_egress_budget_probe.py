@@ -9,9 +9,29 @@ from unittest.mock import patch, Mock
 SPEC = importlib.util.spec_from_file_location('probe', Path(__file__).resolve().parents[1] / 'scripts/egress_budget_probe.py')
 probe = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(probe)
+SUMMARY_SPEC = importlib.util.spec_from_file_location('summary', Path(__file__).resolve().parents[1] / 'scripts/summarize_egress_crossover.py')
+summary = importlib.util.module_from_spec(SUMMARY_SPEC)
+SUMMARY_SPEC.loader.exec_module(summary)
 
 
 class ProbeTest(unittest.TestCase):
+    def test_fixed_window_summary_counts_unattempted_slots(self):
+        receipts = []
+        for worker in (0, 1):
+            receipts.append({'worker': worker, 'design': 'crossover', 'run_id': 'test',
+                             'sha': 'abc', 'planned_start': 0, 'planned_arm_seconds': {'serial': 360, 'parallel': 360},
+                             'ip': str(worker), 'schedule': probe.crossover_schedule(worker), 'records': [
+                                 {'arm': 'parallel', 'status': 429, 'slot': 1,
+                                  'scheduled_at': 0, 'started_at': '1970-01-01T00:00:00+00:00'}]})
+        result = summary.summarize(receipts)
+        self.assertIsNone(result['parallel_over_serial_valid_response_rate'])
+        self.assertEqual(result['arms']['parallel']['http_429'], 2)
+        self.assertEqual(result['arms']['parallel']['unattempted_slots'], 10)
+        self.assertEqual(result['arms']['serial']['unattempted_slots'], 6)
+        receipts[1]['run_id'] = 'other'
+        with self.assertRaises(ValueError):
+            summary.summarize(receipts)
+
     def test_crossover_equal_time_and_request_budget(self):
         schedules = [probe.crossover_schedule(worker) for worker in (0, 1)]
         self.assertEqual(sum(u['send'] for s in schedules for u in s), 18)

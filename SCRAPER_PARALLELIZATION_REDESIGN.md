@@ -6,6 +6,9 @@ Inspected revision: `910918fbd45020a7e3cb42aceb11a51ef8353d04`.
 Follow-up: the bounded runner experiments were executed on 2026-12-13 UTC.
 See `EGRESS_BUDGET_TEST_RESULTS.md`: smoke passed; larger paired arm received
 429 on both first requests. Per-egress production activation is not qualified.
+The subsequent same-IP-pair crossover observed 1.00× valid-page yield (0% gain)
+with both runners stopped by their second request. Sustained throughput remains
+unqualified; this is not a statistical rejection of every per-egress design.
 
 ## Decision
 

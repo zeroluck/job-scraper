@@ -9,7 +9,8 @@ Branch: `test/linkedin-egress-budget-20261212`; not merged or deployed.
 **Do not enable production per-runner budgets from these results.** The initial
 two-runner feasibility screen succeeded, but the subsequent comparison failed
 the qualification stop rule: both distinct paired egress addresses received 429
-on their first source requests. No further experiments were dispatched.
+on their first source requests. Both runners stopped. A subsequently requested
+same-runner quantitative comparison is recorded below.
 
 A new runner did not reliably provide a usable fresh budget. These observations
 do **not** establish that all addresses share one bucket, nor disprove the
@@ -110,3 +111,100 @@ replace throttled runners to seek unblocked addresses.
 Focused local tests passed for request-cap enforcement/valid-card capture,
 first-429 no-retry behavior and challenge failure for matrix cancellation.
 No production database migration or strict publication contract change occurred.
+
+## Quantitative follow-up: same-runner crossover
+
+Run: https://github.com/zeroluck/job-scraper/actions/runs/49063590894
+
+Source observations: 2026-12-13 04:02:37–04:04:37 UTC.
+Harness: `7273f7f62000dbc3d4f8c997a107c1904144b191`.
+
+### Design
+
+Keep **the same two runner jobs and observed public IPs** throughout the test.
+Alternate twelve one-minute slots between:
+
+- `serial`: one eligible runner may send, alternating ownership. This models
+  two workers with one aggregate request/minute, not a single fixed-IP baseline.
+- `parallel`: both runners may send, with independent one-request/minute caps.
+
+Each arm has six planned one-minute windows. Total allowance: six serial plus
+twelve parallel requests, eighteen combined, at most nine per runner. Preserve
+the original first-429 stop rule for each address, including future slots;
+never replace a stopped runner. Clear guest cookies before every request.
+Offsets remain below 250, with some repeated diagnostic offsets. This measures
+valid search-response yield, not exhaustive inventory or detail-task drainage.
+
+One earlier queued run, `49063500309`, was cancelled **before any job started**
+to bound offsets below the known pagination boundary. It supplied no source
+observations and is excluded from counts. The executed comparison waited for
+the existing publication-pipeline concurrency group to become available.
+
+### Actual timeline
+
+| UTC start | Arm | Worker/IP | Outcome | Valid cards |
+| --- | --- | --- | --- | --- |
+| 04:02:37.155179 | Serial | 0 / `135.119.37.130` | 200 | 10 |
+| 04:03:37.270682 | Parallel | 1 / `40.78.21.18` | 200 | 10 |
+| 04:03:37.765284 | Parallel | 0 / `135.119.37.130` | 429; stop worker 0 | 0 |
+| 04:04:37.578508 | Serial | 1 / `40.78.21.18` | 429; stop worker 1 | 0 |
+
+Every address returned one valid page, then 429 on its second request about
+60 seconds later. The simultaneous parallel requests were 0.495 seconds apart.
+One succeeded while the other throttled: behavior was heterogeneous, consistent
+with address/session/backend-specific conditions, but not proof of a per-IP key.
+Successful responses reported `prod-lor1`; the two 429s reported `prod-lva1`
+and `prod-ltx1`, adding a backend-routing confounder.
+
+### Quantified outcome
+
+| Metric | Serial/shared-rate arm | Parallel/independent-rate arm |
+| --- | ---: | ---: |
+| Planned request allowance | 6 | 12 |
+| Physical requests actually sent | 2 | 2 |
+| Valid HTTP 200 responses | 1 | 1 |
+| HTTP 429 responses | 1 | 1 |
+| Valid card observations | 10 | 10 |
+| Distinct job IDs within arm | 10 | 10 |
+| Requests not attempted after stop | 4 | 10 |
+
+**Observed fixed-plan yield multiplier: 1.00×; improvement: 0%.** Doubling the
+permitted parallel rate produced no additional valid pages/cards in this run.
+Both arms had 50% observed 429s (1/2), and neither runner completed its nine-call
+allowance. Both stopped after about two minutes of source observations; six
+minutes of sustained work per arm were **not** observed. Using the six planned
+minutes as a policy-denominator yields 1/6 valid response/minute for each arm,
+including zero work after stopping. This is a fixed-plan stopped yield, not a
+qualified steady-state source rate or a basis for daily capacity predictions.
+
+Sample uncertainty is large: the Wilson 95% interval for a 1/2 response success
+fraction is approximately 9.5–90.5%, even before temporal/backend dependence.
+Thus 1.00× is the observed result, not a precise estimate of the long-run causal
+speedup. Do not claim this small stopped experiment statistically rules out 2×.
+
+Across all four executed experiments: **13 physical requests, eight valid 200
+responses and five 429s**, from seven observed addresses. These pooled counts
+describe heterogeneous tests, not independent identically distributed trials.
+
+### Operational answer
+
+- **Can two runners fetch concurrently? Yes**, directly observed in the smoke
+  test and again with mixed 200/429 responses in the crossover.
+- **Does this tested two-runner/60-second-per-IP configuration measurably improve
+  usable search yield? No observed improvement: 1.00×, 0% gain**, with early
+  throttling and inadequate evidence for sustained operation.
+- **Is 2× sustainable production capacity established? No.** Tasks drained/24h
+  remains unmeasured; no detail fetches or canonical applications were tested.
+- **Is universal per-IP independence disproved? No.** The test bounds what was
+  actually achieved and rejects immediate activation, not every future design.
+
+Reproduce the summary from downloaded `egress-result-0`/`egress-result-1`:
+
+```sh
+python3 scripts/summarize_egress_crossover.py worker-0/result.json worker-1/result.json
+```
+
+The summarizer verifies matching run/SHA/start/windows, distinct observed IPs,
+counts unattempted opportunities separately from failed requests, and refuses to
+divide by a zero serial yield. Five focused local checks pass, including the
+18-request schedule envelope and fixed-window/zero-yield summary behavior.
