@@ -19,6 +19,7 @@ class ProbeTest(unittest.TestCase):
             self.assertEqual(sum(u['send'] for u in schedule), 9)
             self.assertEqual(sum(u['arm'] == 'serial' for u in schedule), 6)
             self.assertEqual(sum(u['arm'] == 'parallel' for u in schedule), 6)
+            self.assertTrue(all(0 <= u['page'] * 25 < 250 for u in schedule))
         for slot in range(12):
             expected = 1 if slot % 2 == 0 else 2
             self.assertEqual(sum(s[slot]['send'] for s in schedules), expected)

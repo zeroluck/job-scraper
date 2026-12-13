@@ -91,6 +91,7 @@ def crossover_schedule(worker):
     """
     return [
         {'slot': slot, 'arm': 'serial' if slot % 2 == 0 else 'parallel',
+         'page': (slot * 2 + worker) % 10,
          'send': slot % 2 == 1 or (slot // 2) % 2 == worker}
         for slot in range(12)
     ]
@@ -155,8 +156,9 @@ def main():
                 raise RuntimeError('Egress identity changed')
             if last_source_start is not None:
                 time.sleep(max(0, last_source_start + 60 - time.monotonic()))
-            # Fixed disjoint page indices; same mix in single/paired arms.
-            page = index * args.workers + args.worker
+            # Crossover offsets stay below the known historical offset-250
+            # boundary. Some repeat: this measures transport yield, not inventory.
+            page = unit.get('page', index * args.workers + args.worker)
             record = {'index': index, 'page': page, 'started_at': now(), 'arm': unit['arm'],
                       'slot': unit['slot'], 'scheduled_at': due}
             records.append(record)
