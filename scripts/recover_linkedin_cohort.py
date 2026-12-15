@@ -14,6 +14,8 @@ import time
 from urllib.parse import quote
 import re
 import signal
+import io
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -119,7 +121,7 @@ def api_state(cycle_id):
             "diagnostic": diagnostic}
 
 
-def gh(*args):
+def gh(*args, binary=False):
     # Only these GET operations are replay-safe. In particular, never retry a
     # dispatch whose response may have been lost after GitHub accepted it.
     read_only = args[:2] in {("run", "list"), ("run", "view")} or (
@@ -128,7 +130,7 @@ def gh(*args):
     operation = " ".join(args[:2]) if args[0] != "api" else "api GET"
     for attempt in range(3 if read_only else 1):
         try:
-            result = subprocess.run(["gh", *args], text=True, capture_output=True, timeout=60)
+            result = subprocess.run(["gh", *args], text=not binary, capture_output=True, timeout=60)
         except subprocess.TimeoutExpired:
             reason = "timeout"
             transient = True
@@ -137,12 +139,13 @@ def gh(*args):
                 return result.stdout
             # Classify, rather than persist arbitrary stderr containing tokens,
             # URLs, headers or request data.
+            stderr = result.stderr.decode("utf-8", errors="replace") if isinstance(result.stderr, bytes) else result.stderr
             transient = bool(re.search(
                 r"HTTP (?:429|5\d\d)|timed? out|timeout|connection reset|unexpected EOF|"
                 r"temporary failure|could not resolve|network is unreachable|secondary rate limit",
-                result.stderr, re.IGNORECASE,
+                stderr, re.IGNORECASE,
             ))
-            status = re.search(r"HTTP ([1-5]\d\d)", result.stderr)
+            status = re.search(r"HTTP ([1-5]\d\d)", stderr)
             reason = (f"HTTP {status[1]} (exit {result.returncode})" if status
                       else "transient transport error" if transient else f"exit {result.returncode}")
         if not read_only or not transient or attempt == 2:
@@ -202,6 +205,31 @@ def wait_run(run_id, args, on_poll=None):
     raise RecoveryBlocked("workflow completion deadline exceeded; existing workflow remains bounded by its own limits")
 
 
+def qualified_source_backoff(run_id, args, after):
+    """Only a typed source failure with healthy downstream jobs may be retried."""
+    decision(after, args.cycle_id, args.sequence, args.configuration_revision, datetime.now(timezone.utc))
+    jobs = json.loads(gh("run", "view", run_id, "--repo", REPO, "--json", "jobs"))["jobs"]
+    expected = {"scrape": "failure", "freehire_compat": "success",
+                "publication_gate": "failure", "gate_watchdog": "success"}
+    if {j["name"]: j["conclusion"] for j in jobs} != expected:
+        return False
+    scrape = next(j for j in jobs if j["name"] == "scrape")
+    if [s["name"] for s in scrape["steps"] if s["conclusion"] == "failure"] != ["Run scraper script"]:
+        return False
+    artifacts = json.loads(gh("api", f"repos/{REPO}/actions/runs/{run_id}/artifacts"))["artifacts"]
+    matches = [a for a in artifacts if a["name"] == "linkedin-source-execution" and not a["expired"]]
+    if len(matches) != 1 or matches[0]["size_in_bytes"] > 8192:
+        return False
+    archive = gh("api", f"repos/{REPO}/actions/artifacts/{matches[0]['id']}/zip", binary=True)
+    with zipfile.ZipFile(io.BytesIO(archive)) as zipped:
+        if zipped.namelist() != ["receipt.json"] or zipped.getinfo("receipt.json").file_size > 4096:
+            return False
+        receipt = json.loads(zipped.read("receipt.json"))
+    return receipt == {"format": "linkedin-execution-v1", "run_id": str(run_id), "sha": args.sha,
+        "cycle_id": str(args.cycle_id), "sequence": str(args.sequence), "outcome": "rate_limited",
+        "step_outcome": "failure", "source_retry_exhausted": True}
+
+
 def run(args):
     folder = Path(args.evidence_dir).resolve()
     folder.mkdir(parents=True, exist_ok=True)
@@ -218,10 +246,13 @@ def run(args):
                 raise RecoveryBlocked(f"resume {key} changed or missing")
         if not previous.get("deadline_at"):
             raise RecoveryBlocked("legacy record lacks a durable deadline; reconcile manually")
+        if previous.get("retry_source_rate_limits", False) != getattr(args, "retry_source_rate_limits", False):
+            raise RecoveryBlocked("resume source retry authority changed")
         if previous.get("dispatch_pending") and not previous.get("active_run_id"):
             raise RecoveryBlocked("dispatch identity uncertain; reconcile manually, never redispatch")
         if previous.get("no_progress", 0) >= 3 or (
             previous["runs"] and previous["runs"][-1]["conclusion"] != "success"
+            and not previous["runs"][-1].get("qualified_source_backoff")
             and not previous.get("active_run_id")
         ):
             raise RecoveryBlocked("previous workflow/progress failure requires review; no automatic resume")
@@ -245,6 +276,7 @@ def run(args):
                "source_runs": 0, "classification_runs": 0, "runs": [], "status": "running",
                "deadline_at": (datetime.now(timezone.utc) + timedelta(hours=args.hours)).isoformat(),
                "max_runs": args.max_runs, "no_progress": 0}
+    record.update(retry_source_rate_limits=getattr(args, "retry_source_rate_limits", False), source_failures=0)
     try:
         if previous is not None:
             record = previous
@@ -265,6 +297,11 @@ def run(args):
                 state = native_state(args.cycle_id)
                 record["latest_state"] = state
                 action, seconds = decision(state, args.cycle_id, args.sequence, args.configuration_revision, datetime.now(timezone.utc))
+                not_before = record.get("retry_not_before")
+                if action == "source" and not_before:
+                    delay = (datetime.fromisoformat(not_before) - datetime.now(timezone.utc)).total_seconds()
+                    if delay > 0:
+                        action, seconds = "wait", min(60, delay)
                 record["next_action"] = action
                 if action == "complete":
                     record["status"] = "discovered_cohort_complete_publication_contract_unchanged"
@@ -297,7 +334,13 @@ def run(args):
             record["last_operation"] = "workflow_reconciled"
             save(folder / "status.json", record)
             if result["conclusion"] != "success":
-                raise RecoveryBlocked(f"workflow {run_id} failed; persisted readback retained; no blind retry")
+                if (action != "source" or not record["retry_source_rate_limits"]
+                        or record["source_failures"] >= 2 or not qualified_source_backoff(run_id, args, after)):
+                    raise RecoveryBlocked(f"workflow {run_id} failed; persisted readback retained; no blind retry")
+                record["source_failures"] += 1
+                record["runs"][-1]["qualified_source_backoff"] = True
+                record["retry_not_before"] = (datetime.now(timezone.utc)+timedelta(minutes=30)).isoformat()
+                print(f"Source retry exhaustion verified for run {run_id}; bounded 30-minute backoff; failure remains recorded", flush=True)
             if action == "source":
                 progressed=(after["page_count"]>state["page_count"] or after["diagnostic"]["requirement_count"]<state["diagnostic"]["requirement_count"])
                 record["no_progress"] = 0 if progressed else record["no_progress"]+1
@@ -331,6 +374,8 @@ def main():
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--background", action="store_true")
     parser.add_argument("--resume", action="store_true", help="Reconcile a recorded controller without extending its deadline or budgets")
+    parser.add_argument("--retry-source-rate-limits", action="store_true",
+                        help="Allow at most two attested source failures with 30-minute backoff inside the original bounds")
     args = parser.parse_args()
     if min(args.cycle_id, args.sequence, args.configuration_revision) < 1 or not 1 <= args.max_runs <= 32 or not 1 <= args.hours <= 24 or not re.fullmatch(r"[a-f0-9]{40}", args.sha):
         parser.error("invalid identity or bounded recovery limits")

@@ -121,6 +121,21 @@ jobs:
           LINKEDIN_AUTHORIZED_RESUME_TARGETS_JSON: ${{ secrets.LINKEDIN_INCIDENT_TARGETS_JSON }}
           LINKEDIN_RECOVERY_RESUME_CYCLE_JSON: ${{ secrets.LINKEDIN_RECOVERY_RESUME_CYCLE_JSON }}
         run: python scraper.py
+      - name: Retain exact source execution outcome
+        if: always()
+        env:
+          EXECUTION_CYCLE_ID: ${{ steps.scraper.outputs.discovery_cycle_id }}
+          EXECUTION_SEQUENCE: ${{ steps.scraper.outputs.discovery_sequence }}
+          EXECUTION_OUTCOME: ${{ steps.scraper.outputs.discovery_outcome }}
+          EXECUTION_STEP_OUTCOME: ${{ steps.scraper.outcome }}
+          EXECUTION_RETRY_EXHAUSTED: ${{ steps.scraper.outputs.source_retry_exhausted }}
+        run: python scripts/linkedin_execution_receipt.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linkedin-source-execution
+          path: ${{ runner.temp }}/linkedin-execution/receipt.json
+          retention-days: 30
 
   freehire_compat:
     env:

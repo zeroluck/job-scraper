@@ -122,9 +122,11 @@ def test_a_prior_429_does_not_count_as_a_404_confirmation(monkeypatch):
 
 
 @pytest.mark.parametrize("fatal",[False,True])
-def test_scraper_accepts_a_rate_limited_checkpoint_but_not_a_source_failure(monkeypatch,fatal):
+def test_scraper_accepts_a_rate_limited_checkpoint_but_not_a_source_failure(monkeypatch,fatal,tmp_path):
     from test_lane_scraper_orchestration import configuration
     monkeypatch.setenv("LINKEDIN_DISCOVERY_MODE","adaptive_queue")
+    output=tmp_path/'out'
+    monkeypatch.setenv('GITHUB_OUTPUT',str(output))
     monkeypatch.setattr(discovery,"run_discovery",lambda *args,**kwargs:
         discovery.DiscoveryResult(70,70,(),False,"rate_limited",fatal))
     if fatal:
@@ -132,3 +134,5 @@ def test_scraper_accepts_a_rate_limited_checkpoint_but_not_a_source_failure(monk
             scraper._run_database_configured_linkedin(configuration(),[])
     else:
         assert scraper._run_database_configured_linkedin(configuration(),[]) is False
+    assert output.exists() is fatal
+    if fatal: assert output.read_text()=='source_retry_exhausted=true\n'

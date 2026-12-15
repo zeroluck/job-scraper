@@ -101,6 +101,14 @@ def export_execution(cycle_id: int, sequence: int, outcome: str) -> None:
     logging.info("Discovery execution: cycle_id=%s sequence=%s outcome=%s", cycle_id, sequence, outcome)
 
 
+def export_source_retry_exhausted() -> None:
+    """Attest only the exact bounded source-retry failure before raising it."""
+    output_path = os.getenv("GITHUB_OUTPUT")
+    if output_path:
+        with open(output_path, "a", encoding="utf-8") as output:
+            output.write("source_retry_exhausted=true\n")
+
+
 def _normalized_text(value: str) -> str:
     return " ".join(unicodedata.normalize("NFC", value).split())
 
@@ -1049,6 +1057,8 @@ def run_discovery(
             export_execution(cycle_id, sequence, outcome)
             return DiscoveryResult(cycle_id, sequence, tuple(saved), False, outcome,
                                    getattr(saved, "source_failure", False))
+        if outcome == "rate_limited":
+            export_source_retry_exhausted()
         raise LinkedInDiscoveryInterrupted(
             f"LinkedIn discovery interrupted; cycle_id={cycle_id} remains resumable; "
             f"reason={interruption_reason}"

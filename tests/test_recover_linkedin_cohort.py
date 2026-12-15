@@ -6,6 +6,8 @@ import pytest
 import json
 import subprocess
 import os
+import io
+import zipfile
 from types import SimpleNamespace
 
 from scripts.recover_linkedin_cohort import decision, RecoveryBlocked
@@ -246,3 +248,73 @@ def test_direct_cli_api_mode_reaches_credential_guard_without_network(tmp_path):
         env=env,text=True,capture_output=True)
     assert result.returncode!=0 and 'JOB_DATA_API_URL and JOB_DATA_API_TOKEN' in result.stderr
     assert 'ModuleNotFoundError' not in result.stderr
+
+
+@pytest.mark.parametrize('damage',[None,'sha','run','cycle','untyped','not_exhausted','classifier','setup','artifact','lease'])
+def test_backoff_requires_exact_typed_failure_and_healthy_readback(monkeypatch,damage):
+    args=SimpleNamespace(cycle_id=70,sequence=70,configuration_revision=10,sha='a'*40)
+    receipt={'format':'linkedin-execution-v1','run_id':'123','sha':args.sha,'cycle_id':'70',
+             'sequence':'70','outcome':'rate_limited','step_outcome':'failure','source_retry_exhausted':True}
+    if damage in ('sha','run','cycle'):
+        receipt[{'sha':'sha','run':'run_id','cycle':'cycle_id'}[damage]]='changed'
+    if damage=='untyped': receipt['outcome']='failed'
+    if damage=='not_exhausted': receipt['source_retry_exhausted']=False
+    jobs=[{'name':name,'conclusion':conclusion,'steps':[]} for name,conclusion in (
+        ('scrape','failure'),('freehire_compat','success'),('publication_gate','failure'),('gate_watchdog','success'))]
+    jobs[0]['steps']=[{'name':'Run scraper script','conclusion':'failure'}]
+    if damage=='classifier': jobs[1]['conclusion']='failure'
+    if damage=='setup': jobs[0]['steps'].append({'name':'Configure private data API','conclusion':'failure'})
+    buffer=io.BytesIO()
+    with zipfile.ZipFile(buffer,'w') as archive:
+        archive.writestr('receipt.json',json.dumps(receipt))
+    def gh(*parts,**kwargs):
+        if parts[:2]==('run','view'): return json.dumps({'jobs':jobs})
+        if parts[1].endswith('/artifacts'):
+            return json.dumps({'artifacts':[] if damage=='artifact' else [
+                {'id':1,'name':'linkedin-source-execution','expired':False,'size_in_bytes':500}]})
+        assert kwargs=={'binary':True}
+        return buffer.getvalue()
+    monkeypatch.setattr(recovery,'gh',gh)
+    after=state()
+    if damage=='lease':
+        after['diagnostic']['leased_tasks']=1
+        with pytest.raises(RecoveryBlocked): recovery.qualified_source_backoff('123',args,after)
+    else:
+        assert recovery.qualified_source_backoff('123',args,after) is (damage is None)
+
+
+def test_attested_failure_waits_instead_of_stopping_or_immediately_redispatching(monkeypatch,tmp_path):
+    args=SimpleNamespace(evidence_dir=str(tmp_path),dry_run=False,hours=1,max_runs=10,
+        cycle_id=70,sequence=70,configuration_revision=10,ref='reviewed',sha='a'*40,
+        retry_source_rate_limits=True)
+    dispatches=[];waits=[]
+    monkeypatch.setattr(recovery,'busy',lambda:False)
+    monkeypatch.setattr(recovery,'native_state',lambda _:state())
+    monkeypatch.setattr(recovery,'dispatch',lambda *a:dispatches.append(1) or '123')
+    monkeypatch.setattr(recovery,'wait_run',lambda *a,**k:{'conclusion':'failure'})
+    monkeypatch.setattr(recovery,'qualified_source_backoff',lambda *a:True)
+    def wait(seconds):
+        waits.append(seconds)
+        raise KeyboardInterrupt('end offline qualification')
+    monkeypatch.setattr(recovery.time,'sleep',wait)
+    assert recovery.run(args)==1
+    record=json.loads((tmp_path/'status.json').read_text())
+    assert dispatches==[1] and waits==[60]
+    assert record['source_failures']==1 and record['runs'][0]['conclusion']=='failure'
+    assert record['runs'][0]['qualified_source_backoff'] is True
+    assert datetime.fromisoformat(record['retry_not_before'])-datetime.now(timezone.utc)>timedelta(minutes=29)
+    assert record['no_progress']==1
+
+
+def test_third_source_failure_stops_even_when_attestation_would_be_valid(monkeypatch,tmp_path):
+    args,record=resume_fixture(tmp_path)
+    args.retry_source_rate_limits=True
+    record.update(retry_source_rate_limits=True,source_failures=2)
+    (tmp_path/'status.json').write_text(json.dumps(record))
+    monkeypatch.setattr(recovery,'native_state',lambda _:state())
+    monkeypatch.setattr(recovery,'wait_run',lambda *a,**kw:{'conclusion':'failure'})
+    monkeypatch.setattr(recovery,'dispatch',lambda *a:pytest.fail('no more dispatches'))
+    monkeypatch.setattr(recovery,'qualified_source_backoff',lambda *a:pytest.fail('retry allowance exhausted'))
+    assert recovery.run(args)==1
+    result=json.loads((tmp_path/'status.json').read_text())
+    assert result['source_failures']==2 and result['status']=='blocked'

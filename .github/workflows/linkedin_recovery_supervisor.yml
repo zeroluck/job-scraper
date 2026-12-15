@@ -57,7 +57,7 @@ jobs:
             --cycle-id "$EXPECTED_CYCLE" --sequence "$EXPECTED_SEQUENCE" \
             --configuration-revision "$EXPECTED_REVISION" \
             --ref "$GITHUB_REF_NAME" --sha "$EXPECTED_SHA" \
-            --hours 5 --max-runs 10 --evidence-dir "$RUNNER_TEMP/recovery"
+            --hours 5 --max-runs 10 --retry-source-rate-limits --evidence-dir "$RUNNER_TEMP/recovery"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -754,7 +754,9 @@ def test_interruption_retains_cycle_and_exports_distinct_outcome(monkeypatch, tm
     assert failures == []
     assert "discovery_cycle_id=7" in output.read_text()
     assert "discovery_sequence=8" in output.read_text()
-    assert output.read_text().endswith(f"discovery_outcome={outcome}\n")
+    text=output.read_text()
+    assert f"discovery_outcome={outcome}\n" in text
+    assert ('source_retry_exhausted=true' in text) is isinstance(interruption, linkedin_discovery.DiscoveryRateLimited)
 
 
 def _over_cap_gate(monkeypatch, captured, finished):

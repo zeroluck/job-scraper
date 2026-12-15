@@ -1707,6 +1707,7 @@ def _run_database_configured_linkedin(
         saved_job_ids.extend(result.canonical_job_ids)
         os.environ["LINKEDIN_DISCOVERY_CYCLE_ID"] = str(result.cycle_id)
         if getattr(result, "source_failure", False):
+            linkedin_discovery.export_source_retry_exhausted()
             raise linkedin_discovery.LinkedInDiscoveryInterrupted(
                 f"LinkedIn details rate-limited; cycle_id={result.cycle_id}; shared cooldown persisted"
             )
